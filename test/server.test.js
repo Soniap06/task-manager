@@ -41,6 +41,50 @@ test("HTTP: creates, reloads, repeats and moves a task with one GitHub branch", 
     assert.equal(board.tasks.length, 1);
     assert.equal(board.tasks[0].column, "done");
     assert.equal(f.github.creates, 1);
+    assert.equal(f.github.pullRequestCreates, 1);
+    assert.equal(board.tasks[0].pullRequest.status, "created");
+});
+
+test("moving a confirmed task to Review creates one linked pull request, including repeated transitions", async (t) => {
+    const f = await start(t);
+    const headers = { "Content-Type": "application/json", Origin: f.origin };
+    const createdResponse = await fetch(`${f.origin}/api/tasks`, { method: "POST", headers, body: JSON.stringify({ projectId: f.project.id, requestId: randomUUID(), title: "Проверить задачу", useAi: false }) });
+    const draft = (await createdResponse.json()).task;
+    const confirmedResponse = await fetch(`${f.origin}/api/tasks/${draft.id}/confirm`, { method: "POST", headers, body: JSON.stringify(draft) });
+    const confirmed = (await confirmedResponse.json()).task;
+    const move = () => fetch(`${f.origin}/api/tasks/${draft.id}/column`, { method: "POST", headers, body: JSON.stringify({ column: "review" }) });
+    const first = (await (await move()).json()).task;
+    assert.equal(first.column, "review");
+    assert.equal(first.pullRequest.status, "created");
+    assert.match(first.pullRequest.url, /^https:\/\/github\.com\//);
+    await fetch(`${f.origin}/api/tasks/${draft.id}/column`, { method: "POST", headers, body: JSON.stringify({ column: "progress" }) });
+    const second = (await (await move()).json()).task;
+    assert.equal(second.pullRequest.number, first.pullRequest.number);
+    assert.equal(f.github.pullRequestCreates, 1);
+    assert.equal(confirmed.branch, first.branch);
+});
+
+test("failed pull request creation is visible and the explicit retry recovers", async (t) => {
+    const f = await start(t);
+    const headers = { "Content-Type": "application/json", Origin: f.origin };
+    const created = (await (await fetch(`${f.origin}/api/tasks`, { method: "POST", headers, body: JSON.stringify({ projectId: f.project.id, requestId: randomUUID(), title: "Проверить ошибку", useAi: false }) })).json()).task;
+    const confirmed = (await (await fetch(`${f.origin}/api/tasks/${created.id}/confirm`, { method: "POST", headers, body: JSON.stringify(created) })).json()).task;
+    const lookup = f.github.forRepository;
+    f.github.forRepository = function (project) {
+        const client = lookup.call(this, project);
+        client.findOpenPullRequest = async () => { throw Object.assign(new Error("unavailable"), { code: "github_unavailable" }); };
+        return client;
+    };
+    const move = await fetch(`${f.origin}/api/tasks/${created.id}/column`, { method: "POST", headers, body: JSON.stringify({ column: "review" }) });
+    const failed = (await move.json()).task;
+    assert.equal(failed.pullRequest.status, "error");
+    assert.ok(failed.pullRequest.error.message);
+    f.github.forRepository = lookup;
+    const retry = await fetch(`${f.origin}/api/tasks/${created.id}/pull-request/retry`, { method: "POST", headers, body: "{}" });
+    assert.equal(retry.status, 200);
+    assert.equal((await retry.json()).task.pullRequest.status, "created");
+    assert.equal(f.github.pullRequestCreates, 1);
+    assert.equal(confirmed.branch, failed.branch);
 });
 
 test("HTTP: confirmed task can be edited and assigned without changing its branch", async (t) => {

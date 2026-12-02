@@ -94,6 +94,7 @@
 .task-assignee-avatar { display: block; object-fit: cover; background: white; }
 .task-assignee-initials { display: grid; place-items: center; background: #f5dce2; color: #502732; font-size: 9px; font-weight: 600; }
 .task-assignee-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-pr-link { display: inline-flex; align-self: flex-start; margin: 0 14px 8px; color: var(--green); font-size: 11px; text-decoration: underline; }
 .task-buttons { display: flex; gap: 5px; padding: 0 14px 12px; }
 .task-buttons button {
     border: 1px solid var(--rose-border);
@@ -264,6 +265,8 @@
 .task-work-status { display: inline-flex; align-items: center; padding: 3px 7px; border: 0; border-radius: 4px; font-size: 12px; font-weight: 600; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
 .task > .task-work-status { margin: 0 14px 8px; }
 #taskDialogContent > .task-work-status { margin-bottom: 8px; }
+.task-pull-request { border: 1px solid var(--rose-border); background: #fff8f7; border-radius: 10px; padding: 12px; margin-bottom: 14px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.task-pull-request a { color: var(--green); text-decoration: underline; }
 .task-work-status--accepted { background: #eaf2ff; color: #1766c2; }
 .task-work-status--clarification { background: #fff4dc; color: #a86500; }
 .task-work-status--impossible { background: #fdebed; color: #c52e4b; }

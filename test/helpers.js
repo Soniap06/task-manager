@@ -12,7 +12,7 @@ const specification = { title: "Форма входа", description: "Добав
 function githubStub() {
     return {
         config: { appId: "1", installationId: "2", privateKeyPath: "/unused/test.pem", owner: "example", repo: "test", baseBranch: "main" },
-        refs: new Map(), creates: 0,
+        refs: new Map(), creates: 0, pullRequests: [], pullRequestCreates: 0,
         key(name, id = 101) { return `${id}:${name}`; },
         async getRef(name, id) { return this.refs.get(this.key(name, id)) || null; },
         async baseSha() { return sha; },
@@ -28,6 +28,13 @@ function githubStub() {
                 getRef: (name) => root.getRef(name, project.repositoryId),
                 baseSha: () => root.baseSha(project.baseBranch),
                 createBranch: (name, value) => root.createBranch(name, value, project.repositoryId),
+                async findOpenPullRequest(head, base) { return root.pullRequests.find((item) => item.head === head && item.base === base) || null; },
+                async createPullRequest({ head, base }) {
+                    root.pullRequestCreates++;
+                    const item = { head, base, number: root.pullRequestCreates, url: `https://github.com/${project.owner}/${project.name}/pull/${root.pullRequestCreates}` };
+                    root.pullRequests.push(item);
+                    return { number: item.number, url: item.url };
+                },
                 branchUrl: (name) => root.branchUrl(name, project.name),
                 listBranches: async () => ["main", "develop"]
             };

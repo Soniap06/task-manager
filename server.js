@@ -7,6 +7,7 @@ const { GitHubClient } = require("./lib/github");
 const { createLlm } = require("./lib/llm");
 const { TaskStore } = require("./lib/store");
 const { TaskService } = require("./lib/tasks");
+const { PullRequestService } = require("./lib/pull-requests");
 const { ProjectService } = require("./lib/projects");
 const { AppError, publicError } = require("./lib/errors");
 const { readJson, readRaw } = require("./lib/http-json");
@@ -40,6 +41,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
     const projects = new ProjectService(store, github);
     generate = singleGeneration(generate);
     const tasks = new TaskService(store, github, generate, projects);
+    const pullRequests = new PullRequestService(tasks, projects);
     const loginLimit = createWindowLimit(30, 60_000);
     let database;
     let workspace;
@@ -200,11 +202,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const clarify = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/clarify$/i);
             const retry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/branch\/retry$/i);
             const move = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/column$/i);
+            const pullRequestRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/pull-request\/retry$/i);
             const planningPreview = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/assignment-preview$/i);
             const taskUpdate = route.match(/^\/api\/tasks\/([a-f\d-]{36})$/i);
             const projectMutation = request.method === "POST" && ["/api/projects", "/api/github/repositories/resolve"].includes(route);
             const employeeMutation = (request.method === "POST" && route === "/api/employees") || (request.method === "PATCH" && employee);
-            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || projectMutation)) ||
+            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || pullRequestRetry || projectMutation)) ||
                 (request.method === "PATCH" && (projectUpdate || taskUpdate))) {
                 if ((request.headers.origin && request.headers.origin !== origin) ||
                     ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
@@ -245,6 +248,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 } else if (clarify) task = await tasks.clarify(clarify[1], body);
                 else if (confirm) task = await tasks.confirm(confirm[1], body);
                 else if (retry) task = await tasks.retry(retry[1]);
+                else if (pullRequestRetry) task = await pullRequests.retry(pullRequestRetry[1]);
+                else if (move && body.column === "review") task = await pullRequests.moveToReview(move[1]);
                 else if (move) task = await tasks.move(move[1], body.column);
                 else {
                     if (body.assigneeId != null) workspace.employee(body.assigneeId);
