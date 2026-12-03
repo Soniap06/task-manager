@@ -46,7 +46,7 @@ async function api(url, options = {}) {
     let response;
     const decomposition = url === "/api/ai/decompose";
     // One draft call (configured up to 600s), optional naming (up to 45s), and repository checks.
-    const generating = options.method === "POST" && (url === "/api/tasks" || decomposition || /\/(?:clarify|branch\/retry)$/.test(url));
+    const generating = options.method === "POST" && (url === "/api/tasks" || decomposition || /\/(?:clarify|branch\/retry|review\/retry)$/.test(url));
     try {
         response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(generating ? 720_000 : 240_000) });
     } catch { throw new Error(decomposition ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."); }
@@ -198,6 +198,7 @@ async function updateTask(task, action, body = {}) {
     boardVersion++;
     if (action === "column" && body.column === "review") feedback.textContent = "Перемещаем карточку и создаём Pull Request…";
     else if (action === "pull-request/retry") feedback.textContent = "Проверяем GitHub и повторяем создание Pull Request…";
+    else if (action === "review/retry") feedback.textContent = "Повторно проверяем текущие изменения PR…";
     updateControls();
     try {
         const { task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) });
@@ -234,6 +235,23 @@ function appendWorkStatus(container, task) {
     const label = TaskWorkStatuses[status].label;
     const badge = element("span", `task-work-status task-work-status--${status}`, label);
     badge.setAttribute("aria-label", `Отметка исполнителя: ${label}`);
+    container.appendChild(badge);
+}
+
+const reviewStateLabels = {
+    running: "ИИ проверяет PR",
+    completed: "ИИ проверил PR",
+    limited: "Проверка PR частичная",
+    skipped: "Проверка PR пропущена",
+    stale: "Нужна проверка новой версии",
+    error: "Ошибка проверки PR"
+};
+
+function appendReviewBadge(container, task) {
+    const state = task.review?.state;
+    if (!Object.hasOwn(reviewStateLabels, state)) return;
+    const badge = element("span", `task-review-status task-review-status--${state}`, reviewStateLabels[state]);
+    badge.setAttribute("aria-label", task.review.summary || reviewStateLabels[state]);
     container.appendChild(badge);
 }
 
@@ -279,6 +297,7 @@ function renderBoard() {
             } catch { /* Скрываем ссылку, если в сохранённых данных некорректный адрес. */ }
         }
         appendWorkStatus(card, task);
+        appendReviewBadge(card, task);
         const taskColumn = columns.includes(task.column) ? task.column : "todo";
         byId(taskColumn).appendChild(card);
     }
@@ -345,6 +364,32 @@ function renderTaskDetails() {
             retryPr.addEventListener("click", () => updateTask(task, "pull-request/retry"));
             content.appendChild(retryPr);
         }
+    }
+    if (task.review && Object.hasOwn(reviewStateLabels, task.review.state)) {
+        const review = element("section", "task-review-result");
+        review.appendChild(element("strong", "", reviewStateLabels[task.review.state]));
+        if (task.review.summary) review.appendChild(element("p", "", task.review.summary));
+        if (typeof task.review.headSha === "string" && /^[a-f\d]{40}$/i.test(task.review.headSha)) {
+            review.appendChild(element("p", "", `Проверенный коммит: ${task.review.headSha.slice(0, 8)}`));
+        }
+        try {
+            const resultUrl = new URL(task.review.reviewUrl);
+            if (resultUrl.protocol === "https:" && resultUrl.hostname === "github.com") {
+                const resultLink = element("a", "", "Открыть результат в GitHub");
+                resultLink.href = resultUrl.href;
+                resultLink.target = "_blank";
+                resultLink.rel = "noopener noreferrer";
+                review.appendChild(resultLink);
+            }
+        } catch { /* URL результата может отсутствовать, например при ошибке. */ }
+        if (["error", "stale", "limited", "skipped"].includes(task.review.state) && task.pullRequest?.status === "created") {
+            const retryReview = element("button", "", "Повторить проверку PR");
+            retryReview.type = "button";
+            retryReview.disabled = busy || currentProject()?.archived === true;
+            retryReview.addEventListener("click", () => updateTask(task, "review/retry"));
+            review.appendChild(retryReview);
+        }
+        content.appendChild(review);
     }
     const details = element("div", "task-details");
     appendOriginalRequest(details, task.input, task.title, task.description);

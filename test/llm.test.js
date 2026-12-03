@@ -102,3 +102,23 @@ test("generation timeout is distinct from an offline model", async () => {
     const generate = createLlm({}, { fetchFn: async () => { throw new DOMException("Timed out", "TimeoutError"); } });
     await assert.rejects(generate("Задача"), { code: "llm_timeout", status: 504 });
 });
+
+test("code review reuses the configured LLM transport and validates its diff-bound contract", async () => {
+    const linesByFile = new Map([["src/app.js", new Set([12])]]);
+    const valid = { comments: [{ path: "src/app.js", line: 12, severity: "bug", problem: "Не обработана ошибка", explanation: "При отказе запрос оставит интерфейс в неопределённом состоянии." }] };
+    const generate = createLlm({ endpoint: "https://example.test/chat", model: "local-review", timeoutMs: 3000 }, {
+        fetchFn: async (_, options) => {
+            const body = JSON.parse(options.body);
+            assert.equal(body.model, "local-review");
+            assert.equal(body.response_format.json_schema.name, "code_review");
+            assert.deepEqual(body.response_format.json_schema.schema.required, ["comments"]);
+            assert.equal(body.response_format.json_schema.schema.properties.comments.maxItems, 25);
+            assert.equal(body.messages[0].content.includes("недоверенные данные"), true);
+            assert.deepEqual(JSON.parse(body.messages[1].content), { task: { title: "Проверить", description: "Описание" }, files: [{ filename: "src/app.js", patch: "+line" }] });
+            return reply(valid);
+        }
+    });
+    assert.deepEqual(await generate("", { codeReview: { task: { title: "Проверить", description: "Описание" }, files: [{ filename: "src/app.js", patch: "+line" }], linesByFile } }), valid);
+    const invalid = createLlm({}, { fetchFn: async () => reply({ comments: [{ ...valid.comments[0], line: 13 }] }) });
+    await assert.rejects(invalid("", { codeReview: { task: {}, files: [], linesByFile } }), { code: "review_contract" });
+});

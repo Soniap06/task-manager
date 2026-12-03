@@ -37,7 +37,7 @@ test("employee details migrate from v2 without replacing old roles, stack or ass
     assert.deepEqual(employee.groups, []);
     db.close();
     db = openDatabase(filename);
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     db.close();

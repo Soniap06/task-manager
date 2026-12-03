@@ -12,7 +12,7 @@ const specification = { title: "Форма входа", description: "Добав
 function githubStub() {
     return {
         config: { appId: "1", installationId: "2", privateKeyPath: "/unused/test.pem", owner: "example", repo: "test", baseBranch: "main" },
-        refs: new Map(), creates: 0, pullRequests: [], pullRequestCreates: 0,
+        refs: new Map(), creates: 0, pullRequests: [], pullRequestCreates: 0, reviews: [], headSha: sha, pullRequestDraft: false,
         key(name, id = 101) { return `${id}:${name}`; },
         async getRef(name, id) { return this.refs.get(this.key(name, id)) || null; },
         async baseSha() { return sha; },
@@ -34,6 +34,16 @@ function githubStub() {
                     const item = { head, base, number: root.pullRequestCreates, url: `https://github.com/${project.owner}/${project.name}/pull/${root.pullRequestCreates}` };
                     root.pullRequests.push(item);
                     return { number: item.number, url: item.url };
+                },
+                async getPullRequest(number) { return { number, state: "open", draft: root.pullRequestDraft, headSha: root.headSha, head: "feat/test", base: "main", title: "Тестовая задача" }; },
+                async listPullRequestFiles() { return [{ filename: "src/app.js", patch: "@@ -1,1 +1,2 @@\n unchanged\n+changed" }]; },
+                async findPullRequestReview(number, headSha, marker) {
+                    const index = root.reviews.findIndex((review) => review.number === number && review.commitId === headSha && review.body.includes(marker));
+                    return index < 0 ? null : { id: index + 1, url: `https://github.com/example/test/pull/${number}#pullrequestreview-${index + 1}`, body: root.reviews[index].body };
+                },
+                async submitPullRequestReview(number, input) {
+                    root.reviews.push({ number, ...input });
+                    return { id: root.reviews.length, url: `https://github.com/example/test/pull/${number}#pullrequestreview-${root.reviews.length}` };
                 },
                 branchUrl: (name) => root.branchUrl(name, project.name),
                 listBranches: async () => ["main", "develop"]

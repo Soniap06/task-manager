@@ -265,8 +265,16 @@
 .task-work-status { display: inline-flex; align-items: center; padding: 3px 7px; border: 0; border-radius: 4px; font-size: 12px; font-weight: 600; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
 .task > .task-work-status { margin: 0 14px 8px; }
 #taskDialogContent > .task-work-status { margin-bottom: 8px; }
-.task-pull-request { border: 1px solid var(--rose-border); background: #fff8f7; border-radius: 10px; padding: 12px; margin-bottom: 14px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-.task-pull-request a { color: var(--green); text-decoration: underline; }
+.task-review-status { display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 1.4; max-width: calc(100% - 28px); overflow-wrap: anywhere; }
+.task > .task-review-status { margin: 0 14px 8px; }
+.task-review-status--completed { background: #e8f4ec; color: #238049; }
+.task-review-status--running { background: #eaf2ff; color: #1766c2; }
+.task-review-status--limited, .task-review-status--skipped, .task-review-status--stale { background: #fff4dc; color: #a86500; }
+.task-review-status--error { background: #fdebed; color: #c52e4b; }
+.task-pull-request, .task-review-result { border: 1px solid var(--rose-border); background: #fff8f7; border-radius: 10px; padding: 12px; margin-bottom: 14px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.task-pull-request a, .task-review-result a { color: var(--green); text-decoration: underline; }
+.task-review-result p { margin: 6px 0; }
+.task-review-result button { margin-top: 8px; }
 .task-work-status--accepted { background: #eaf2ff; color: #1766c2; }
 .task-work-status--clarification { background: #fff4dc; color: #a86500; }
 .task-work-status--impossible { background: #fdebed; color: #c52e4b; }

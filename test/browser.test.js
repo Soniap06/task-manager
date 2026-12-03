@@ -228,18 +228,24 @@ test("board renders five columns and supports drops into every status", async ()
     assert.equal(f.nodes.doneCount.textContent, "1");
 });
 
-test("board card and details show a linked pull request", async () => {
-    const linked = task({ column: "review", pullRequest: { status: "created", number: 17, url: "https://github.com/example/books/pull/17" } });
-    const f = browser(async (url) => url === "/api/employees" ? [] : { tasks: [linked] });
+test("board card and details show the linked PR and automatic review state", async () => {
+    const reviewed = task({
+        column: "review",
+        pullRequest: { status: "created", number: 17, url: "https://github.com/example/books/pull/17" },
+        review: { state: "completed", headSha: "a".repeat(40), summary: "Замечаний не найдено.", reviewUrl: "https://github.com/example/books/pull/17#pullrequestreview-2" }
+    });
+    const f = browser(async (url) => url === "/api/employees" ? [] : { tasks: [reviewed] });
     await tick();
     const card = f.nodes.review.children[0];
     const prLink = card.children.find((child) => child.tag === "a");
     assert.equal(prLink.textContent, "PR #17");
-    assert.equal(prLink.href, linked.pullRequest.url);
+    assert.equal(prLink.href, reviewed.pullRequest.url);
     card.children[0].listeners.click();
     const dialog = f.nodes.taskDialogContent;
-    const prPanel = dialog.children.find((child) => child.className === "task-pull-request");
-    assert.ok(prPanel.children.some((child) => child.tag === "a" && child.textContent === "Pull Request #17"));
+    const review = dialog.children.find((child) => child.className === "task-review-result");
+    assert.ok(review.children.some((child) => child.textContent?.includes("Замечаний не найдено")));
+    assert.ok(review.children.some((child) => child.tag === "a" && child.textContent === "Открыть результат в GitHub"));
+    assert.ok(review.children.some((child) => child.textContent?.includes("Проверенный коммит: aaaaaaaa")));
 });
 
 test("saved tasks resolve a matching pending draft in their own project", async () => {
