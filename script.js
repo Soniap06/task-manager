@@ -196,6 +196,8 @@ async function updateTask(task, action, body = {}) {
     if (busy) return;
     busy = true;
     boardVersion++;
+    if (action === "column" && body.column === "review") feedback.textContent = "Перемещаем карточку и создаём Pull Request…";
+    else if (action === "pull-request/retry") feedback.textContent = "Проверяем GitHub и повторяем создание Pull Request…";
     updateControls();
     try {
         const { task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) });
@@ -263,6 +265,19 @@ function renderBoard() {
         });
         card.appendChild(openButton);
         card.appendChild(renderTaskAssignee(task));
+        if (task.pullRequest?.status === "created" && typeof task.pullRequest.number === "number") {
+            try {
+                const prUrl = new URL(task.pullRequest.url);
+                if (prUrl.protocol === "https:" && prUrl.hostname === "github.com") {
+                    const prLink = element("a", "task-pr-link", `PR #${task.pullRequest.number}`);
+                    prLink.href = prUrl.href;
+                    prLink.target = "_blank";
+                    prLink.rel = "noopener noreferrer";
+                    prLink.setAttribute("aria-label", `Открыть Pull Request #${task.pullRequest.number}`);
+                    card.appendChild(prLink);
+                }
+            } catch { /* Скрываем ссылку, если в сохранённых данных некорректный адрес. */ }
+        }
         appendWorkStatus(card, task);
         const taskColumn = columns.includes(task.column) ? task.column : "todo";
         byId(taskColumn).appendChild(card);
@@ -312,6 +327,25 @@ function renderTaskDetails() {
     content.appendChild(element("div", "task-status", task.legacyUnlinked ? "Нужна подтверждённая привязка к проекту" : stateLabels[task.state] || task.state));
     if (task.error) content.appendChild(element("div", "task-error", task.error.message));
     if (taskActionErrors.has(task.id)) content.appendChild(element("p", "task-error", taskActionErrors.get(task.id)));
+    if (task.pullRequest?.status === "created" && /^https:\/\/github\.com\//.test(task.pullRequest.url || "")) {
+        const pr = element("section", "task-pull-request");
+        const link = element("a", "", `Pull Request #${task.pullRequest.number}`);
+        link.href = task.pullRequest.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        pr.appendChild(link);
+        content.appendChild(pr);
+    } else if (task.pullRequest?.status === "error") {
+        const prError = task.pullRequest.error?.message || "Не удалось создать Pull Request.";
+        content.appendChild(element("p", "task-error", prError));
+        if (task.column === "review") {
+            const retryPr = element("button", "", "Повторить создание PR");
+            retryPr.type = "button";
+            retryPr.disabled = busy || currentProject()?.archived === true;
+            retryPr.addEventListener("click", () => updateTask(task, "pull-request/retry"));
+            content.appendChild(retryPr);
+        }
+    }
     const details = element("div", "task-details");
     appendOriginalRequest(details, task.input, task.title, task.description);
     if (task.projectId && !task.branch) {

@@ -41,7 +41,7 @@ function browser(handler, draft = null, page = "index", search = "", session = n
         sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
         setInterval: (callback) => intervals.push(callback),
         DecompositionDraft: require("../public/js/decomposition-draft"),
-        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URLSearchParams, location: { search },
+        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams, location: { search },
         fetch: async (url, options) => {
             calls.push({ url, options });
             let result;
@@ -226,6 +226,20 @@ test("board renders five columns and supports drops into every status", async ()
     }
     assert.deepEqual(moved, ["backlog", "todo", "progress", "review", "done"]);
     assert.equal(f.nodes.doneCount.textContent, "1");
+});
+
+test("board card and details show a linked pull request", async () => {
+    const linked = task({ column: "review", pullRequest: { status: "created", number: 17, url: "https://github.com/example/books/pull/17" } });
+    const f = browser(async (url) => url === "/api/employees" ? [] : { tasks: [linked] });
+    await tick();
+    const card = f.nodes.review.children[0];
+    const prLink = card.children.find((child) => child.tag === "a");
+    assert.equal(prLink.textContent, "PR #17");
+    assert.equal(prLink.href, linked.pullRequest.url);
+    card.children[0].listeners.click();
+    const dialog = f.nodes.taskDialogContent;
+    const prPanel = dialog.children.find((child) => child.className === "task-pull-request");
+    assert.ok(prPanel.children.some((child) => child.tag === "a" && child.textContent === "Pull Request #17"));
 });
 
 test("saved tasks resolve a matching pending draft in their own project", async () => {

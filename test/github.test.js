@@ -35,7 +35,8 @@ async function clientFixture(t, handler) {
                 tokens++;
                 const body = JSON.parse(options.body);
                 assert.ok(["read", "write"].includes(body.permissions.contents));
-                if (body.permissions.contents === "read") assert.equal(body.repositories, undefined);
+                if (body.permissions.pull_requests) assert.deepEqual(body.repositories, ["test"]);
+                else if (body.permissions.contents === "read") assert.equal(body.repositories, undefined);
                 else if (!body.repository_ids) assert.deepEqual(body.repositories, ["test"]);
                 return json({ token: `test-token-${tokens}`, expires_at: new Date(now + 3_600_000).toISOString() });
             }
@@ -90,6 +91,21 @@ test("missing ref returns null; create uses exact refs/heads and base SHA", asyn
 test("network errors do not expose tokens or raw exception text", async (t) => {
     const f = await clientFixture(t, () => { throw new Error("Authorization: private-token"); });
     await assert.rejects(f.client.baseSha(), (error) => error.code === "github_unavailable" && !error.message.includes("private-token"));
+});
+
+test("pull requests are found by exact head/base and created with the least required permissions", async (t) => {
+    const f = await clientFixture(t, (url, options) => {
+        if (url.includes("/pulls?")) return json([{ number: 12, state: "open", head: { ref: "feat/card-1" }, base: { ref: "main" }, html_url: "https://github.com/example/test/pull/12" }]);
+        if (url.endsWith("/pulls")) {
+            assert.deepEqual(JSON.parse(options.body), { head: "feat/card-1", base: "main", title: "Задача", body: "Описание" });
+            return json({ number: 13, html_url: "https://github.com/example/test/pull/13" }, 201);
+        }
+        return json({});
+    });
+    assert.deepEqual(await f.client.findOpenPullRequest("feat/card-1", "main"), { number: 12, url: "https://github.com/example/test/pull/12" });
+    assert.deepEqual(await f.client.createPullRequest({ head: "feat/card-1", base: "main", title: "Задача", body: "Описание" }), { number: 13, url: "https://github.com/example/test/pull/13" });
+    const tokenBody = f.requests.filter((item) => item.url.endsWith("/access_tokens")).map((item) => JSON.parse(item.options.body)).at(-1);
+    assert.deepEqual(tokenBody.permissions, { contents: "read", pull_requests: "write" });
 });
 
 test("discovery paginates and write tokens are isolated by repository ID", async (t) => {
