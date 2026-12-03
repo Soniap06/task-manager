@@ -1,4 +1,4 @@
-function setupSprintEditor({ byId, api, element, currentProject, refreshBoard }) {
+function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, openSprintPlan }) {
     const dialog = byId("sprintDialog");
     const content = byId("sprintContent");
     const picker = byId("sprintSelect");
@@ -16,6 +16,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
     const assignmentStatus = byId("sprintAssignmentStatus");
     const assignmentResult = byId("sprintAssignmentResult");
     const previewButton = byId("previewSprintAssignment");
+    const batchButton = byId("planSprintCards");
     const applyButton = byId("applySprintAssignment");
     const hoursText = (hours) => `${hours.toLocaleString("ru-RU")} ч`;
     let view;
@@ -36,19 +37,27 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
 
     function renderWorkload(state) {
         const byEmployee = new Map();
+        const overlapping = new Set(state.sprints.filter((sprint) => sprint.id !== state.id &&
+            start.value && end.value && start.value <= end.value &&
+            sprint.startDate <= end.value && start.value <= sprint.endDate).flatMap((sprint) => sprint.taskIds));
         let totalHours = 0;
         let unassigned = 0;
         let unestimated = 0;
+        let includesOverlapping = false;
         for (const task of state.tasks) {
-            if (!state.selected.has(task.id) || (task.column || task.status) === "done") continue;
+            const selected = state.selected.has(task.id);
+            if ((!selected && !overlapping.has(task.id)) || (task.column || task.status) === "done") continue;
             const known = Number.isFinite(task.estimatedHours) && task.estimatedHours > 0;
             const hours = known ? task.estimatedHours : 0;
-            totalHours += hours;
-            if (!known) unestimated++;
+            if (selected) {
+                totalHours += hours;
+                if (!known) unestimated++;
+            }
             if (!state.hoursRows.has(task.assigneeId)) {
-                unassigned++;
+                if (selected) unassigned++;
                 continue;
             }
+            if (!selected) includesOverlapping = true;
             const load = byEmployee.get(task.assigneeId) || { hours: 0, unestimated: 0 };
             load.hours += hours;
             if (!known) load.unestimated++;
@@ -58,6 +67,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
         const summary = [`Незавершённые карточки · оценено ${hoursText(totalHours)}`];
         if (unestimated) summary.push(`без оценки — ${unestimated}`);
         if (unassigned) summary.push(`без исполнителя — ${unassigned}`);
+        if (includesOverlapping) summary.push("в загрузке учтены пересекающиеся спринты");
         workload.textContent = summary.join(" · ");
         for (const [id, { input, loadText, balanceText }] of state.hoursRows) {
             const load = byEmployee.get(id);
@@ -82,7 +92,8 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
 
     function hasSavedPlanningInputs(state) {
         const sprint = state.sprint;
-        if (!sprint || sprint.taskIds.length !== state.selected.size ||
+        if (!sprint || sprint.startDate !== start.value || sprint.endDate !== end.value ||
+            sprint.taskIds.length !== state.selected.size ||
             sprint.taskIds.some((id) => !state.selected.has(id))) return false;
         const hours = Object.entries(enteredHours(state));
         const savedHours = sprint.availability || {};
@@ -94,6 +105,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
         assignmentResult.hidden = true;
         const saved = hasSavedPlanningInputs(state);
         previewButton.disabled = !saved || !assignmentTask.value;
+        batchButton.disabled = !saved;
         assignmentStatus.textContent = saved ? "" : "Сохраните состав и часы спринта перед подбором.";
     }
 
@@ -102,6 +114,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
         const tasks = state.tasks.filter((task) => state.selected.has(task.id) &&
             (task.branch || task.confirmedAt) && (task.column || task.status) !== "done");
         assignment.hidden = tasks.length === 0;
+        batchButton.hidden = !tasks.some((task) => !task.assigneeId);
         assignmentTask.replaceChildren(...tasks.map((task) => {
             const option = element("option", "", task.title);
             option.value = task.id;
@@ -198,6 +211,18 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
     });
     byId("closeSprints").addEventListener("click", () => dialog.close());
     picker.addEventListener("change", () => edit(view, picker.value));
+    for (const input of [start, end]) {
+        input.addEventListener("input", () => {
+            if (!isCurrent(view)) return;
+            renderWorkload(view);
+            resetAssignment(view);
+        });
+    }
+    batchButton.addEventListener("click", () => {
+        const state = view;
+        if (!isCurrent(state) || state.saving || !hasSavedPlanningInputs(state)) return;
+        return openSprintPlan({ projectId: state.projectId, sprintId: state.sprint.id, parent: dialog, opener: batchButton });
+    });
     assignmentTask.addEventListener("change", () => resetAssignment(view));
     assignmentEmployee.addEventListener("change", () => {
         applyButton.disabled = assignmentEmployee.value === view.proposal?.task.assigneeId;
@@ -258,7 +283,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
             if (isCurrent(state)) {
                 state.tasks = state.tasks.map((item) => item.id === task.id ? task : item);
                 renderWorkload(state);
-                resetAssignment(state);
+                renderAssignment(state);
                 assignmentStatus.textContent = "Исполнитель назначен.";
             }
             if (currentProject()?.id === state.projectId) await refreshBoard({ background: true }).catch(() => {});

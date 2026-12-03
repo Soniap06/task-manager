@@ -9,7 +9,7 @@ const columns = ["backlog", "todo", "progress", "review", "done"];
 const branchPrefixes = { feature: "feat", fix: "fix", tests: "test", docs: "docs" };
 const taskTypeLabels = { feature: "Новая функция", fix: "Исправление", tests: "Тесты", docs: "Документация" };
 const draftPrefix = "task-manager.pending-create.v2:";
-const stateLabels = { draft_ready: "Черновик — проверьте перед созданием ветки", clarification_required: "Нужны ответы на уточняющие вопросы", generating: "Подготовка черновика не завершена", generation_error: "ИИ недоступен или вернул ошибку — можно заполнить вручную", branch_pending: "Создание ветки не завершено", branch_error: "Ошибка создания ветки", branch_created: "Ветка создана в GitHub" };
+const stateLabels = { backlog_ready: "Карточка сохранена", draft_ready: "Черновик — проверьте перед созданием ветки", clarification_required: "Нужны ответы на уточняющие вопросы", generating: "Подготовка черновика не завершена", generation_error: "ИИ недоступен или вернул ошибку — можно заполнить вручную", branch_pending: "Создание ветки не завершено", branch_error: "Ошибка создания ветки", branch_created: "Ветка создана в GitHub" };
 let configured = false;
 let busy = false;
 let projects = [];
@@ -215,7 +215,8 @@ async function updateTask(task, action, body = {}) {
     if (busy) return;
     busy = true;
     boardVersion++;
-    if (action === "column" && body.column === "review") feedback.textContent = "Перемещаем карточку и создаём Pull Request…";
+    if (action === "confirm") feedback.textContent = "Создаём ветку в GitHub…";
+    else if (action === "column" && body.column === "review") feedback.textContent = "Перемещаем карточку и создаём Pull Request…";
     else if (action === "pull-request/retry") feedback.textContent = "Проверяем GitHub и повторяем создание Pull Request…";
     else if (action === "review/retry") feedback.textContent = "Повторно проверяем текущие изменения PR…";
     updateControls();
@@ -360,7 +361,8 @@ function renderTaskDetails() {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         branch.appendChild(link);
-    } else branch.textContent = task.branch ? `Ветка: ${task.branch}` : "Ветка будет создана после подтверждения карточки";
+    } else if (task.branch) branch.textContent = `Ветка: ${task.branch}`;
+    else branch.textContent = task.confirmedAt ? "Ветка ещё не создана" : "Ветка будет создана после подтверждения карточки";
     content.appendChild(branch);
     content.appendChild(element("div", "task-status", task.legacyUnlinked ? "Нужна подтверждённая привязка к проекту" : stateLabels[task.state] || task.state));
     if (task.error) content.appendChild(element("div", "task-error", task.error.message));
@@ -412,7 +414,7 @@ function renderTaskDetails() {
     }
     const details = element("div", "task-details");
     appendOriginalRequest(details, task.input, task.title, task.description);
-    if (task.projectId && !task.branch) {
+    if (task.projectId && !task.branch && !task.confirmedAt) {
         renderDraftEditor(task, details);
     } else if (editingConfirmed) {
         renderConfirmedEditor(task, details);
@@ -436,7 +438,7 @@ function renderTaskDetails() {
         details.appendChild(list);
     }
     content.appendChild(details);
-    if (task.branch && !task.legacyUnlinked && !editingConfirmed) {
+    if ((task.branch || task.confirmedAt) && !task.legacyUnlinked && !editingConfirmed) {
         const edit = element("button", "", "Редактировать карточку");
         edit.disabled = busy || currentProject()?.archived === true;
         edit.addEventListener("click", () => {
@@ -446,7 +448,13 @@ function renderTaskDetails() {
         });
         content.appendChild(edit);
     }
-    if (task.state !== "branch_created" && !task.legacyUnlinked) {
+    if (task.confirmedAt && !task.branch) {
+        const create = element("button", "", "Создать ветку в GitHub");
+        create.type = "button";
+        create.disabled = busy || currentProject()?.archived;
+        create.addEventListener("click", () => updateTask(task, "confirm"));
+        content.appendChild(create);
+    } else if (task.state !== "branch_created" && !task.legacyUnlinked) {
         const retry = element("button", "", task.branch ? "Повторить создание ветки" : "Повторить подготовку с ИИ");
         retry.disabled = busy || currentProject()?.archived;
         retry.addEventListener("click", () => updateTask(task, "branch/retry"));
@@ -826,8 +834,19 @@ function renderConfirmedEditor(task, container) {
 }
 
 byId("closeTaskDialog").addEventListener("click", () => byId("taskDialog").close());
-setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups });
-setupSprintEditor({ byId, api, element, currentProject, refreshBoard });
+const openSprintPlan = setupSprintPlan({
+    byId, api, element, currentProject,
+    onSaved(projectId, count) {
+        if (currentProject()?.id !== projectId) return;
+        refreshBoard().then(() => {
+            feedback.textContent = `Подзадачи в Backlog: ${count}.`;
+        }).catch(() => {
+            feedback.textContent = "Подзадачи сохранены. Обновите доску, чтобы их увидеть.";
+        });
+    }
+});
+setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups, openSprintPlan });
+setupSprintEditor({ byId, api, element, currentProject, refreshBoard, openSprintPlan });
 
 toggleTaskComposer.addEventListener("click", () => {
     const open = taskComposer.hidden;
