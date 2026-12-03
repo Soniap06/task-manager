@@ -53,7 +53,7 @@ function browser(handler, draft = null, page = "index", search = "", session = n
         }
     });
     if (page === "index") {
-        for (const file of ["task-decomposition.js", "sprint-editor.js"]) {
+        for (const file of ["task-decomposition.js", "sprint-editor.js", "sprint-plan.js"]) {
             vm.runInContext(fs.readFileSync(require.resolve("../public/js/" + file), "utf8"), context);
         }
     }
@@ -168,6 +168,82 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.nodes.sprintAssignmentStatus.textContent, "Исполнитель назначен.");
     assert.equal(f.nodes.sprintAvailability.children[0].children[1].children[1].textContent, "Остаток 1 ч");
     assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
+});
+
+test("sprint draft saves only after review, refreshes stale loads and retries the same write", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 3, projectId: projectA.id, name: "Спринт",
+        startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["task-1"],
+        availability: { karina: 6, sofia: 6 }
+    };
+    const draft = { title: "Добавить CSV", description: "Экспортировать выборку", estimatedHours: 3, requiredGroups: ["backend"] };
+    const people = [{ id: "karina", name: "Карина" }, { id: "sofia", name: "София" }];
+    const candidates = people.map(({ id, name }) => ({ employeeId: id, name }));
+    const requests = [];
+    const saves = [];
+    let volume = 0;
+    const storage = new Map([["task-manager.decomposition.v1:" + projectA.id, JSON.stringify({ source: "Добавить выгрузку", tasks: [draft] })]]);
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) return { tasks: [task({ estimatedHours: 3, assigneeId: null })] };
+        if (url === "/api/sprints/plan") {
+            assert.equal(options.method, "POST");
+            const body = JSON.parse(options.body);
+            saves.push(body);
+            if (body.version !== String(volume)) return { __status: 409, error: { code: "sprint_plan_changed" } };
+            if (saves.length === 2) throw new Error("Lost response");
+            return { taskIds: ["saved-task"] };
+        }
+        if (url !== "/api/sprints/plan-preview") return people;
+        assert.equal(options.method, "POST");
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        assert.equal(body.projectId, projectA.id);
+        assert.equal(body.sprintId, sprint.id);
+        assert.equal(body.sprintRevision, sprint.revision);
+        const id = body.drafts ? "draft-0" : "task-1";
+        const assigneeId = body.choices[id] || "sofia";
+        return {
+            version: String(volume),
+            rows: [{ id, ...draft, assigneeId, issue: "", candidates }],
+            loads: [{ employeeId: assigneeId, capacity: 6, assignedHours: 3 + volume, availableHours: 3 - volume }]
+        };
+    }, null, "index", "", storage);
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    await f.nodes.planSprintCards.listeners.click();
+    assert.equal(f.nodes.sprintPlanDialog.open, true);
+    assert.equal(requests[0].drafts, undefined);
+    f.nodes.closeSprintPlan.listeners.click();
+    f.nodes.closeSprints.listeners.click();
+
+    f.nodes.openDecomposition.listeners.click();
+    await f.nodes.planSubtasks.listeners.click();
+    assert.deepEqual(requests[1].drafts, [draft]);
+    assert.equal(saves.length, 0);
+    const picker = f.nodes.sprintPlanRows.children[0].querySelector("select");
+    assert.equal(picker.children[0].textContent, "Предложено: София");
+    picker.value = "karina";
+    await picker.listeners.change();
+    assert.deepEqual(requests[2].choices, { "draft-0": "karina" });
+    assert.match(f.nodes.sprintPlanLoad.children[0].textContent, /Карина.*остаток 3 ч/);
+
+    volume = 1;
+    await f.nodes.confirmSprintPlan.listeners.click();
+    assert.match(f.nodes.sprintPlanStatus.textContent, /Данные изменились/);
+    assert.equal(f.nodes.confirmSprintPlan.disabled, false);
+    await f.nodes.confirmSprintPlan.listeners.click();
+    assert.equal(f.nodes.confirmSprintPlan.textContent, "Повторить сохранение");
+    assert.equal(JSON.parse(storage.values().next().value).saveRequest.requestId, saves[1].requestId);
+
+    f.nodes.closeSprintPlan.listeners.click();
+    await f.nodes.planSubtasks.listeners.click();
+    assert.equal(f.nodes.confirmSprintPlan.textContent, "Повторить сохранение");
+    await f.nodes.confirmSprintPlan.listeners.click();
+    assert.deepEqual(saves[2], saves[1]);
+    assert.deepEqual(saves[2].choices, { "draft-0": "karina" });
+    assert.equal(f.nodes.sprintPlanDialog.open, false);
+    assert.deepEqual(JSON.parse(storage.values().next().value).tasks, []);
 });
 
 test("decomposition editor preserves revised tasks and the source after a failed replacement", async () => {

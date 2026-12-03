@@ -161,7 +161,7 @@
 #taskDialog .confirm-task { background: var(--accent); border-color: var(--accent); color: white; margin: 8px 0; }
 .task-edit-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 
-#decompositionDialog, #sprintDialog {
+#decompositionDialog, #sprintDialog, #sprintPlanDialog {
     width: min(690px, calc(100% - 24px));
     max-height: calc(100dvh - 24px);
     padding: clamp(14px, 4vw, 24px);
@@ -171,8 +171,8 @@
     background: var(--surface-white);
     color: var(--text);
 }
-#decompositionDialog::backdrop, #sprintDialog::backdrop { background: rgb(40 14 23 / 38%); }
-#decompositionDialog .task-dialog-header, #sprintDialog .task-dialog-header { flex-direction: row; align-items: center; margin-bottom: 12px; }
+#decompositionDialog::backdrop, #sprintDialog::backdrop, #sprintPlanDialog::backdrop { background: rgb(40 14 23 / 38%); }
+#decompositionDialog .task-dialog-header, #sprintDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header { flex-direction: row; align-items: center; margin-bottom: 12px; }
 #closeDecomposition, #closeSprints { flex-shrink: 0; }
 #decompositionStatus, #decompositionNote { font-size: 12px; line-height: 1.55; }
 #decompositionStatus:empty { display: none; }
@@ -313,3 +313,27 @@
 
 #sprintAssignmentStatus { margin-top: 8px; }
 #sprintAssignmentStatus:empty { display: none; }
+
+.sprint-plan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#sprintPlanRows { min-width: 0; padding: 0; border: 0; margin: 0 0 12px; }
+.sprint-plan-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 16px;
+    align-items: start;
+    border: 1px solid var(--rose-border);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
+}
+.sprint-plan-row h3 { font-size: 14px; margin: 0 0 5px; }
+.sprint-plan-row details { font-size: 13px; margin: 4px 0 8px; }
+.sprint-plan-row details p { white-space: pre-wrap; }
+.sprint-plan-row .draft-field { margin-bottom: 0; }
+#sprintPlanLoad { padding-inline-start: 18px; font-size: 13px; }
+#sprintPlanStatus, .sprint-plan-warning { font-size: 13px; }
+#sprintPlanStatus:empty, #sprintPlanContext:empty { display: none; }
+.sprint-plan-row .sprint-plan-warning { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 520px) { .sprint-plan-row { grid-template-columns: minmax(0, 1fr); } }
+.sprint-plan-warning { color: #a1243d; }

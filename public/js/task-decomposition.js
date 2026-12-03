@@ -1,8 +1,9 @@
-function setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups }) {
+function setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups, openSprintPlan }) {
     const dialog = byId("decompositionDialog");
     const source = byId("decompositionSource");
     const generate = byId("generateDecomposition");
     const add = byId("appendSubtask");
+    const plan = byId("planSubtasks");
     const editor = byId("decompositionEditor");
     const list = byId("decompositionList");
     const status = byId("decompositionStatus");
@@ -14,7 +15,7 @@ function setupTaskDecomposition({ byId, api, element, currentProject, taskInput,
     const draftKey = (projectId) => `task-manager.decomposition.v1:${projectId}`;
     function persist(draft) {
         try {
-            sessionStorage.setItem(draftKey(draft.projectId), JSON.stringify({ source: draft.source, tasks: draft.tasks }));
+            sessionStorage.setItem(draftKey(draft.projectId), JSON.stringify({ source: draft.source, tasks: draft.tasks, saveRequest: draft.saveRequest }));
         } catch { /* Черновик остаётся доступен до закрытия страницы. */ }
     }
 
@@ -31,12 +32,17 @@ function setupTaskDecomposition({ byId, api, element, currentProject, taskInput,
 
     const shown = () => drafts.get(shownProjectId);
     const refreshActions = (draft) => {
-        generate.disabled = draft.pending || draft.source.trim().length < 5;
+        const locked = draft.pending || Boolean(draft.saveRequest);
+        generate.disabled = locked || draft.source.trim().length < 5;
         generate.textContent = draft.pending ? "Готовим подзадачи…" : draft.tasks.length ? "Заменить список с ИИ" : "Разбить с ИИ";
-        source.disabled = draft.pending;
+        source.disabled = locked;
         editor.disabled = draft.pending;
-        add.disabled = draft.pending || draft.tasks.length >= limits.maxDraftTasks;
+        list.inert = locked;
+        add.disabled = locked || draft.tasks.length >= limits.maxDraftTasks;
         byId("decompositionNote").hidden = draft.tasks.length === 0;
+        plan.hidden = draft.tasks.length === 0;
+        plan.disabled = draft.pending;
+        plan.textContent = draft.saveRequest ? "Продолжить сохранение" : "План спринта";
     };
 
     function row(task, draft) {
@@ -121,6 +127,26 @@ function setupTaskDecomposition({ byId, api, element, currentProject, taskInput,
         dialog.showModal();
     });
     byId("closeDecomposition").addEventListener("click", () => dialog.close());
+    plan.addEventListener("click", () => {
+        const draft = shown();
+        if (!draft || draft.pending || !draft.tasks.length) return;
+        const drafts = draft.tasks.map((task) => ({ ...task, requiredGroups: [...task.requiredGroups] }));
+        return openSprintPlan({
+            projectId: draft.projectId, drafts, parent: dialog, opener: plan, saveRequest: draft.saveRequest,
+            rememberSave(request) {
+                draft.saveRequest = request;
+                persist(draft);
+                refreshActions(draft);
+            },
+            finishSave() {
+                draft.saveRequest = null;
+                draft.tasks = [];
+                draft.message = "Подзадачи сохранены в Backlog.";
+                persist(draft);
+                render(draft);
+            }
+        });
+    });
     source.addEventListener("input", () => {
         const draft = shown();
         draft.source = source.value;

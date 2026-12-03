@@ -117,7 +117,10 @@
     <fieldset id="decompositionEditor" aria-label="Редактирование подзадач">
         <p id="decompositionNote" hidden>Черновик хранится в этой вкладке.</p>
         <div id="decompositionList"></div>
-        <button id="appendSubtask" class="btn primary" type="button">Добавить подзадачу</button>
+        <div class="sprint-plan-actions">
+            <button id="appendSubtask" class="btn primary" type="button">Добавить подзадачу</button>
+            <button id="planSubtasks" class="btn light" type="button" hidden>План спринта</button>
+        </div>
     </fieldset>
 </dialog>
 <dialog id="sprintDialog" aria-labelledby="sprintTitle">
@@ -166,16 +169,33 @@
                         <button id="applySprintAssignment" class="btn primary" type="button">Подтвердить назначение</button>
                     </div>
                 </fieldset>
+                <button id="planSprintCards" class="btn light" type="button" hidden>Подобрать для нескольких карточек</button>
                 <button class="btn primary" type="submit">Сохранить спринт</button>
             </fieldset>
         </form>
     </div>
+</dialog>
+<dialog id="sprintPlanDialog" aria-labelledby="sprintPlanTitle">
+    <div class="task-dialog-header">
+        <h2 id="sprintPlanTitle">Проверьте план спринта</h2>
+        <button id="closeSprintPlan" class="btn light" type="button">Назад</button>
+    </div>
+    <p id="sprintPlanContext" class="sprint-hours-hint"></p>
+    <label id="sprintPlanPicker" class="draft-field" hidden>Спринт
+        <select id="sprintPlanSprint"></select>
+    </label>
+    <p id="sprintPlanStatus" role="status" aria-live="polite"></p>
+    <fieldset id="sprintPlanRows" aria-label="Карточки и исполнители"></fieldset>
+    <ul id="sprintPlanLoad" aria-label="Плановая нагрузка"></ul>
+    <button id="retrySprintPlan" class="btn light" type="button" hidden>Пересчитать план</button>
+    <button id="confirmSprintPlan" class="btn primary" type="button" disabled>Подтвердить план</button>
 </dialog>
 <script src="/js/employee-options.js"></script>
 <script src="/js/task-work-status.js"></script>
 <script src="/js/decomposition-draft.js"></script>
 <script src="/js/task-decomposition.js"></script>
 <script src="/js/sprint-editor.js"></script>
+<script src="/js/sprint-plan.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
