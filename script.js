@@ -1,6 +1,8 @@
 const byId = (id) => document.getElementById(id);
 const taskInput = byId("taskInput");
 const addTaskButton = byId("addTaskButton");
+const taskComposer = byId("taskComposer");
+const toggleTaskComposer = byId("toggleTaskComposer");
 const connectionStatus = byId("connectionStatus");
 const feedback = byId("feedback");
 const columns = ["backlog", "todo", "progress", "review", "done"];
@@ -95,6 +97,11 @@ function getDraft(id) {
 }
 function clearDraft(id) { try { localStorage.removeItem(draftKey(id)); } catch { /* Повтор с тем же ID безопасен. */ } }
 
+function setTaskComposerOpen(open) {
+    taskComposer.hidden = !open;
+    toggleTaskComposer.setAttribute("aria-expanded", String(open));
+}
+
 function updateControls() {
     const project = currentProject();
     const writable = Boolean(configured && project && !project.archived);
@@ -104,23 +111,33 @@ function updateControls() {
     byId("taskTypeSelect").disabled = busy || !writable;
     byId("skipAi").disabled = busy || !writable;
     byId("openDecomposition").disabled = busy || !project || project.archived;
+    byId("openSprints").disabled = !project || project.archived;
+    toggleTaskComposer.disabled = !project || project.archived;
     addTaskButton.textContent = busy ? "Подготавливаем карточку…" : "Подготовить карточку";
     byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : "Выберите проект на странице «Проекты», чтобы начать работу.";
     renderBoard();
 }
 
 async function selectProject(id) {
-    if (activeProjectId !== id) {
+    const changed = activeProjectId !== id;
+    if (changed) {
         byId("taskDialog").close();
         if (byId("decompositionDialog").open) byId("decompositionDialog").close();
+        if (byId("sprintDialog").open) byId("sprintDialog").close();
     }
     activeProjectId = id;
     try { sessionStorage.setItem("task-manager.active-project.v1", id); } catch { /* Выбор сохранён только до закрытия вкладки. */ }
     boardTasks = [];
     const pending = getDraft(id);
-    taskInput.value = pending?.title || "";
-    byId("taskTypeSelect").value = pending?.type || "feature";
-    byId("skipAi").checked = pending?.useAi === false;
+    if (changed || pending) {
+        taskInput.value = pending?.title || "";
+        byId("taskTypeSelect").value = pending?.type || "feature";
+        byId("skipAi").checked = pending?.useAi === false;
+    }
+    const project = currentProject();
+    if (changed || pending || !project || project.archived) {
+        setTaskComposerOpen(Boolean(pending && project && !project.archived));
+    }
     updateControls();
     await refreshBoard();
 }
@@ -180,6 +197,8 @@ async function addTask() {
         clearDraft(project.id);
         if (activeProjectId === project.id) {
             taskInput.value = "";
+            if (document.activeElement && taskComposer.contains(document.activeElement)) toggleTaskComposer.focus();
+            setTaskComposerOpen(false);
             boardTasks = [...boardTasks.filter((item) => item.id !== task.id), task];
             if (!task.branch) {
                 openTaskId = task.id;
@@ -808,7 +827,13 @@ function renderConfirmedEditor(task, container) {
 
 byId("closeTaskDialog").addEventListener("click", () => byId("taskDialog").close());
 setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups });
+setupSprintEditor({ byId, api, element, currentProject, refreshBoard });
 
+toggleTaskComposer.addEventListener("click", () => {
+    const open = taskComposer.hidden;
+    setTaskComposerOpen(open);
+    if (open && !taskInput.disabled) taskInput.focus();
+});
 addTaskButton.addEventListener("click", addTask);
 taskInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); addTask(); } });
 byId("refreshButton").addEventListener("click", () => refreshProjects().catch(showError));

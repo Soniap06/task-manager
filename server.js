@@ -10,6 +10,7 @@ const { TaskService } = require("./lib/tasks");
 const { PullRequestService } = require("./lib/pull-requests");
 const { CodeReviewService } = require("./lib/code-review-service");
 const { ProjectService } = require("./lib/projects");
+const { SprintService } = require("./lib/sprints");
 const { AppError, publicError } = require("./lib/errors");
 const { readJson, readRaw } = require("./lib/http-json");
 const { createAuth } = require("./lib/auth");
@@ -31,6 +32,7 @@ assets.set("/js/task-work-status.js", ["public/js/task-work-status.js", "text/ja
 assets.set("/js/employee-options.js", ["public/js/employee-options.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/decomposition-draft.js", ["public/js/decomposition-draft.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/task-decomposition.js", ["public/js/task-decomposition.js", "text/javascript; charset=utf-8"]);
+assets.set("/js/sprint-editor.js", ["public/js/sprint-editor.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/app.js", ["public/js/app.js", "text/javascript; charset=utf-8"]);
 assets.set("/css/style.css", ["public/css/style.css", "text/css; charset=utf-8"]);
 
@@ -57,6 +59,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
         await store.close();
         throw error;
     }
+    const sprints = new SprintService(store, projects, () => workspace.employees());
     try { await tasks.recover(); } catch (error) {
         database.close();
         await store.close();
@@ -188,6 +191,17 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 json(response, 200, { tasks: tasks.list(projectId) });
                 return;
             }
+            const sprintUpdate = route.match(/^\/api\/sprints\/([a-f\d-]{36})$/i);
+            if (request.method === "GET" && route === "/api/sprints") {
+                json(response, 200, { sprints: sprints.list(url.searchParams.get("projectId")) });
+                return;
+            }
+            if ((request.method === "POST" && route === "/api/sprints") || (request.method === "PATCH" && sprintUpdate)) {
+                if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") throw new AppError(415, "content_type", "Используйте application/json.");
+                const { sprint, created } = await sprints.save(await readJson(request, 65_536), sprintUpdate?.[1]);
+                json(response, created ? 201 : 200, { sprint });
+                return;
+            }
             if (request.method === "GET" && route === "/api/projects") {
                 json(response, 200, { projects: projects.list() });
                 return;
@@ -229,7 +243,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                     const project = projects.find(body.projectId);
                     if (project.archived || (!task.branch && !task.confirmedAt)) throw new AppError(409, "task_planning", "Подбор доступен подтверждённым задачам активного проекта.");
                     if (body.expectedRevision !== (task.editRevision || 0)) throw new AppError(409, "task_changed", "Карточка изменилась. Загрузите свежую версию.");
-                    json(response, 200, assignmentPreview(task, body, workspace.employees(), store.list()));
+                    const scope = sprints.planningScope(task, body);
+                    json(response, 200, assignmentPreview(task, body, workspace.employees(), scope.tasks, scope));
                     return;
                 }
                 if (employeeMutation) {
@@ -249,7 +264,20 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                         if (typeof body.assigneeId !== "string") throw new AppError(400, "task_assignee", "Укажите исполнителя из списка сотрудников или снимите назначение.");
                         workspace.employee(body.assigneeId);
                     }
-                    task = await tasks.update(taskUpdate[1], body, { validateAssignment: (task) => { if (projects.find(task.projectId).archived) throw new AppError(409, "project_archived", "Проект отключён."); validateRecommended(task, workspace.employees(), store.list()); } });
+                    const { sprintId, sprintRevision, ...patch } = body;
+                    const sprintContext = { sprintId, sprintRevision };
+                    if ((sprintId !== undefined || sprintRevision !== undefined) && patch.assignmentMode !== "recommended") {
+                        throw new AppError(400, "assignment_mode", "Подбор для спринта требует подтверждения рекомендации.");
+                    }
+                    task = await tasks.update(taskUpdate[1], patch, {
+                        validateAssignment: (candidate, document) => {
+                            if (projects.find(candidate.projectId).archived) {
+                                throw new AppError(409, "project_archived", "Проект отключён.");
+                            }
+                            const scope = sprints.planningScope(candidate, sprintContext, document);
+                            validateRecommended(candidate, workspace.employees(), scope.tasks, scope);
+                        }
+                    });
                 } else if (clarify) task = await tasks.clarify(clarify[1], body);
                 else if (confirm) task = await tasks.confirm(confirm[1], body);
                 else if (retry) task = await tasks.retry(retry[1]);
@@ -264,7 +292,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                     if (body.assigneeId != null) workspace.employee(body.assigneeId);
                     task = await tasks.create(body);
                 }
-                const assignmentWarnings = taskUpdate && task.assigneeId ? assignmentPreview(task, {}, workspace.employees(), store.list()).candidates.find((candidate) => candidate.employeeId === task.assigneeId)?.reasons || [] : [];
+                const assignmentWarnings = taskUpdate && body.sprintId === undefined && task.assigneeId ? assignmentPreview(task, {}, workspace.employees(), store.list()).candidates.find((candidate) => candidate.employeeId === task.assigneeId)?.reasons || [] : [];
                 json(response, 200, { task, ...(assignmentWarnings.length ? { assignmentWarnings } : {}) });
                 return;
             }
