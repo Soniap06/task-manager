@@ -170,7 +170,7 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
 });
 
-test("sprint plan supports manual review, detects new capacity and confirms without task writes", async () => {
+test("sprint draft saves only after review, refreshes stale loads and retries the same write", async () => {
     const sprint = {
         id: randomUUID(), revision: 3, projectId: projectA.id, name: "Спринт",
         startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["task-1"],
@@ -180,11 +180,20 @@ test("sprint plan supports manual review, detects new capacity and confirms with
     const people = [{ id: "karina", name: "Карина" }, { id: "sofia", name: "София" }];
     const candidates = people.map(({ id, name }) => ({ employeeId: id, name }));
     const requests = [];
+    const saves = [];
     let volume = 0;
     const storage = new Map([["task-manager.decomposition.v1:" + projectA.id, JSON.stringify({ source: "Добавить выгрузку", tasks: [draft] })]]);
     const f = browser(async (url, options) => {
         if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
         if (url.startsWith("/api/tasks?")) return { tasks: [task({ estimatedHours: 3, assigneeId: null })] };
+        if (url === "/api/sprints/plan") {
+            assert.equal(options.method, "POST");
+            const body = JSON.parse(options.body);
+            saves.push(body);
+            if (body.version !== String(volume)) return { __status: 409, error: { code: "sprint_plan_changed" } };
+            if (saves.length === 2) throw new Error("Lost response");
+            return { taskIds: ["saved-task"] };
+        }
         if (url !== "/api/sprints/plan-preview") return people;
         assert.equal(options.method, "POST");
         const body = JSON.parse(options.body);
@@ -195,6 +204,7 @@ test("sprint plan supports manual review, detects new capacity and confirms with
         const id = body.drafts ? "draft-0" : "task-1";
         const assigneeId = body.choices[id] || "sofia";
         return {
+            version: String(volume),
             rows: [{ id, ...draft, assigneeId, issue: "", candidates }],
             loads: [{ employeeId: assigneeId, capacity: 6, assignedHours: 3 + volume, availableHours: 3 - volume }]
         };
@@ -210,6 +220,7 @@ test("sprint plan supports manual review, detects new capacity and confirms with
     f.nodes.openDecomposition.listeners.click();
     await f.nodes.planSubtasks.listeners.click();
     assert.deepEqual(requests[1].drafts, [draft]);
+    assert.equal(saves.length, 0);
     const picker = f.nodes.sprintPlanRows.children[0].querySelector("select");
     assert.equal(picker.children[0].textContent, "Предложено: София");
     picker.value = "karina";
@@ -222,15 +233,17 @@ test("sprint plan supports manual review, detects new capacity and confirms with
     assert.match(f.nodes.sprintPlanStatus.textContent, /Данные изменились/);
     assert.equal(f.nodes.confirmSprintPlan.disabled, false);
     await f.nodes.confirmSprintPlan.listeners.click();
-    assert.match(f.nodes.sprintPlanStatus.textContent, /подтверждён/);
-    assert.equal(f.nodes.confirmSprintPlan.disabled, true);
+    assert.equal(f.nodes.confirmSprintPlan.textContent, "Повторить сохранение");
+    assert.equal(JSON.parse(storage.values().next().value).saveRequest.requestId, saves[1].requestId);
 
     f.nodes.closeSprintPlan.listeners.click();
     await f.nodes.planSubtasks.listeners.click();
-    assert.deepEqual(requests.at(-1).choices, { "draft-0": "karina" });
-    assert.equal(f.nodes.confirmSprintPlan.disabled, true);
-    assert.ok(f.calls.filter(({ options }) => options.method === "PATCH" || options.method === "POST")
-        .every(({ url }) => url === "/api/sprints/plan-preview"));
+    assert.equal(f.nodes.confirmSprintPlan.textContent, "Повторить сохранение");
+    await f.nodes.confirmSprintPlan.listeners.click();
+    assert.deepEqual(saves[2], saves[1]);
+    assert.deepEqual(saves[2].choices, { "draft-0": "karina" });
+    assert.equal(f.nodes.sprintPlanDialog.open, false);
+    assert.deepEqual(JSON.parse(storage.values().next().value).tasks, []);
 });
 
 test("decomposition editor preserves revised tasks and the source after a failed replacement", async () => {
@@ -1009,4 +1022,33 @@ test("kanban cards have no transfer arrows and retain drag support", async () =>
     assert.equal(card.draggable, true);
     assert.equal(typeof card.listeners.dragstart, "function");
     assert.equal(descendants(card).some((node) => ["←", "→"].includes(node.textContent) || node.className === "task-buttons"), false);
+});
+
+test("archiving removes the card from its column and restoring returns it to the same column", async () => {
+    let card = task({ column: "review", title: "<b>Отложенная задача</b>" });
+    const f = browser(async (url, options) => {
+        if (url === "/api/employees") return [];
+        if (url.endsWith("/archive")) {
+            const body = JSON.parse(options.body);
+            assert.equal(body.projectId, projectA.id);
+            assert.equal(body.expectedRevision, card.editRevision || 0);
+            card = { ...card, archivedAt: body.archived ? "2026-12-03T19:00:00.000Z" : null, editRevision: body.expectedRevision + 1 };
+            return { task: card };
+        }
+        const archived = new URL(url, "http://localhost").searchParams.get("archived") === "true";
+        return { tasks: Boolean(card.archivedAt) === archived ? [card] : [] };
+    });
+    await tick();
+    f.nodes.review.children[0].children[0].listeners.click();
+    await f.nodes.archiveTask.listeners.click();
+    assert.equal(f.nodes.taskDialog.open, false);
+    assert.equal(f.nodes.review.children.length, 0);
+    await f.nodes.openTaskArchive.listeners.click();
+    assert.equal(f.nodes.taskArchiveDialog.open, true);
+    const nodes = descendants(f.nodes.taskArchiveList);
+    assert.ok(nodes.some((node) => node.textContent === card.title));
+    await nodes.find((node) => node.textContent === "Вернуть на доску").listeners.click();
+    assert.equal(f.nodes.taskArchiveList.children.length, 0);
+    assert.equal(f.nodes.review.children.length, 1);
+    assert.equal(f.nodes.todo.children.length, 0);
 });

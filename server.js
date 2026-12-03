@@ -131,7 +131,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 try { validateGitHub(config.github); } catch (error) { configurationError = publicError(error); }
                 json(response, 200, {
                     installationUrl: /^\d+$/.test(config.github.installationId) ? `https://github.com/settings/installations/${config.github.installationId}` : null,
-                    hasLegacyTasks: store.list().some((task) => !task.projectId),
+                    hasLegacyTasks: store.list({ includeArchived: true }).some((task) => !task.projectId),
                     configured: !configurationError,
                     error: configurationError
                 });
@@ -192,11 +192,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             if (request.method === "GET" && route === "/api/tasks") {
                 const projectId = url.searchParams.get("projectId");
                 if (!projectId) throw new AppError(400, "project_required", "Выберите проект для просмотра задач.");
-                json(response, 200, { tasks: tasks.list(projectId) });
+                json(response, 200, { tasks: tasks.list(projectId, { archived: url.searchParams.get("archived") === "true" }) });
                 return;
             }
-            if (request.method === "POST" && route === "/api/sprints/plan-preview") {
-                if (request.headers.origin && request.headers.origin !== origin) {
+            if (request.method === "POST" && ["/api/sprints/plan-preview", "/api/sprints/plan"].includes(route)) {
+                if ((request.headers.origin && request.headers.origin !== origin) ||
+                    ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
                     throw new AppError(403, "origin", "Операция разрешена только со страницы приложения.");
                 }
                 if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
@@ -204,7 +205,11 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 }
                 const body = await readJson(request, 65_536);
                 if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
-                json(response, 200, sprints.previewPlan(body));
+                if (route === "/api/sprints/plan-preview") json(response, 200, sprints.previewPlan(body));
+                else {
+                    const { taskIds, created } = await sprints.savePlan(body);
+                    json(response, created ? 201 : 200, { taskIds });
+                }
                 return;
             }
             const sprintUpdate = route.match(/^\/api\/sprints\/([a-f\d-]{36})$/i);
@@ -236,13 +241,14 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const clarify = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/clarify$/i);
             const retry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/branch\/retry$/i);
             const move = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/column$/i);
+            const archive = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/archive$/i);
             const pullRequestRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/pull-request\/retry$/i);
             const reviewRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/review\/retry$/i);
             const planningPreview = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/assignment-preview$/i);
             const taskUpdate = route.match(/^\/api\/tasks\/([a-f\d-]{36})$/i);
             const projectMutation = request.method === "POST" && ["/api/projects", "/api/github/repositories/resolve"].includes(route);
             const employeeMutation = (request.method === "POST" && route === "/api/employees") || (request.method === "PATCH" && employee);
-            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || pullRequestRetry || reviewRetry || projectMutation)) ||
+            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || archive || pullRequestRetry || reviewRetry || projectMutation)) ||
                 (request.method === "PATCH" && (projectUpdate || taskUpdate))) {
                 if ((request.headers.origin && request.headers.origin !== origin) ||
                     ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
@@ -254,7 +260,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 const body = await readJson(request, employeeMutation ? 196_608 : 16_384);
                 if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
                 if (planningPreview) {
-                    const task = tasks.find(planningPreview[1]);
+                    const task = tasks.findActive(planningPreview[1]);
                     if (!body.projectId || task.projectId !== body.projectId) throw new AppError(400, "task_project", "Задача не принадлежит выбранному проекту.");
                     const project = projects.find(body.projectId);
                     if (project.archived || (!task.branch && !task.confirmedAt)) throw new AppError(409, "task_planning", "Подбор доступен подтверждённым задачам активного проекта.");
@@ -294,7 +300,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                             validateRecommended(candidate, workspace.employees(), scope.tasks, scope);
                         }
                     });
-                } else if (clarify) task = await tasks.clarify(clarify[1], body);
+                } else if (archive) task = await tasks.setArchived(archive[1], body);
+                else if (clarify) task = await tasks.clarify(clarify[1], body);
                 else if (confirm) task = await tasks.confirm(confirm[1], body);
                 else if (retry) task = await tasks.retry(retry[1]);
                 else if (pullRequestRetry) task = await pullRequests.retry(pullRequestRetry[1]);

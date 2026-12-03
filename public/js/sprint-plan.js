@@ -1,4 +1,4 @@
-function setupSprintPlan({ byId, api, element, currentProject }) {
+function setupSprintPlan({ byId, api, element, currentProject, onSaved }) {
     const dialog = byId("sprintPlanDialog");
     const sprintPicker = byId("sprintPlanSprint");
     const pickerField = byId("sprintPlanPicker");
@@ -71,6 +71,65 @@ function setupSprintPlan({ byId, api, element, currentProject }) {
         confirm.disabled = !plan.rows.length || plan.rows.some((row) => row.conflict);
     }
 
+    function renderPendingSave(message) {
+        status.textContent = message;
+        sprintPicker.disabled = true;
+        list.disabled = true;
+        retry.hidden = true;
+        confirm.textContent = "Повторить сохранение";
+        confirm.disabled = false;
+    }
+
+    async function save(state) {
+        if (!isCurrent(state) || state.busy) return;
+        if (!state.saveRequest) {
+            const sprint = state.sprints.find(({ id }) => id === sprintPicker.value);
+            if (!sprint || !state.plan?.version || confirm.disabled) return;
+            state.saveRequest = {
+                projectId: state.projectId, sprintId: sprint.id, sprintRevision: sprint.revision,
+                requestId: crypto.randomUUID(), drafts: state.drafts, choices: { ...state.choices }, version: state.plan.version
+            };
+            state.rememberSave(state.saveRequest);
+        }
+        state.busy = true;
+        sprintPicker.disabled = true;
+        list.disabled = true;
+        confirm.disabled = true;
+        retry.hidden = true;
+        status.textContent = "Сохраняем подзадачи…";
+        let response;
+        try {
+            response = await api("/api/sprints/plan", { method: "POST", body: JSON.stringify(state.saveRequest) });
+        } catch (error) {
+            state.busy = false;
+            const rejected = [
+                "sprint_plan_changed", "sprint_changed", "sprint_not_found", "sprint_plan_conflict",
+                "project_archived", "project_not_found", "sprint_plan_tasks", "sprint_plan_choices", "sprint_plan_request"
+            ].includes(error.code);
+            if (rejected) {
+                state.saveRequest = null;
+                state.rememberSave(null);
+            }
+            if (!isCurrent(state)) return;
+            if (!rejected) {
+                renderPendingSave(`${error.message} Тот же план можно отправить повторно без дубликатов.`);
+            } else if (["sprint_plan_changed", "sprint_plan_conflict"].includes(error.code) && state.sprints) {
+                confirm.textContent = "Сохранить в Backlog";
+                await calculate(state, { verify: true });
+            } else {
+                status.textContent = error.message;
+            }
+            return;
+        }
+        state.busy = false;
+        state.finishSave();
+        if (isCurrent(state)) {
+            state.parent = null;
+            dialog.close();
+        }
+        onSaved(state.projectId, response.taskIds.length);
+    }
+
     async function calculate(state, { verify = false, focusId } = {}) {
         if (!isCurrent(state) || state.busy) return;
         const sprint = state.sprints.find(({ id }) => id === sprintPicker.value);
@@ -97,7 +156,7 @@ function setupSprintPlan({ byId, api, element, currentProject }) {
             render(state, plan, focusId);
             const unassigned = plan.rows.filter(({ assigneeId }) => !assigneeId).length;
             if (plan.rows.length === 0) status.textContent = "В спринте нет незавершённых подтверждённых карточек без исполнителя.";
-            else if ((verify && unchanged && !confirm.disabled) || reviewed.get(state.key)?.snapshot === snapshot) {
+            else if (!state.drafts && ((verify && unchanged && !confirm.disabled) || reviewed.get(state.key)?.snapshot === snapshot)) {
                 reviewed.set(state.key, { snapshot, sprintId: sprint.id, choices: { ...state.choices } });
                 status.textContent = "План проверен и подтверждён в этой вкладке.";
                 confirm.disabled = true;
@@ -125,12 +184,16 @@ function setupSprintPlan({ byId, api, element, currentProject }) {
         }
     }
 
+    dialog.addEventListener("cancel", (event) => {
+        if (view?.saveRequest && view.busy) event.preventDefault();
+    });
     dialog.addEventListener("close", restoreParent);
     byId("closeSprintPlan").addEventListener("click", () => {
+        if (view?.saveRequest && view.busy) return;
         dialog.close();
         restoreParent();
     });
-    confirm.addEventListener("click", () => calculate(view, { verify: true }));
+    confirm.addEventListener("click", () => view.drafts ? save(view) : calculate(view, { verify: true }));
     retry.addEventListener("click", () => calculate(view));
     sprintPicker.addEventListener("change", () => {
         view.choices = {};
@@ -139,21 +202,26 @@ function setupSprintPlan({ byId, api, element, currentProject }) {
         summary.replaceChildren();
         return calculate(view);
     });
-    return async ({ projectId, sprintId, drafts, parent, opener }) => {
+    return async ({ projectId, sprintId, drafts, parent, opener, saveRequest, rememberSave, finishSave }) => {
         if (dialog.open || currentProject()?.id !== projectId) return;
         const key = JSON.stringify([projectId, sprintId || null, drafts || null]);
         const saved = reviewed.get(key);
-        const state = { projectId, drafts, key, parent, opener, choices: { ...saved?.choices }, busy: false };
+        const state = { projectId, drafts, key, parent, opener, saveRequest, rememberSave, finishSave, choices: { ...saved?.choices }, busy: false };
         view = state;
         pickerField.hidden = true;
         contextLabel.textContent = "";
         list.replaceChildren();
         summary.replaceChildren();
         confirm.disabled = true;
+        confirm.textContent = drafts ? "Сохранить в Backlog" : "Подтвердить план";
         retry.hidden = true;
         status.textContent = "Загружаем спринты…";
         if (parent?.open) parent.close();
         dialog.showModal();
+        if (saveRequest) {
+            renderPendingSave("Осталось уточнить результат предыдущего сохранения.");
+            return;
+        }
         try {
             const [{ sprints }, employees] = await Promise.all([
                 api(`/api/sprints?projectId=${encodeURIComponent(projectId)}`), api("/api/employees")

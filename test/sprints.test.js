@@ -208,3 +208,109 @@ test("sprint recommendations use saved hours and groups, and concurrent confirma
     assert.equal(updated.candidates.find((candidate) => candidate.employeeId === "sofia").capacity, null);
     assert.equal(f.github.creates, 0);
 });
+
+test("decomposed sprint work saves atomically in Backlog and retries independently of branch creation", async (t) => {
+    const f = await fixture(t);
+    const other = await f.projects.connect({ repositoryId: 202 });
+    const planned = [
+        { title: "Выгрузка CSV", description: "Выгружать только задачи текущего проекта.", estimatedHours: 3, requiredGroups: ["backend"] },
+        { title: "Тесты выгрузки", description: "Проверить пустую выборку.", estimatedHours: 2, requiredGroups: ["backend"] }
+    ];
+    const { createLlm } = require("../lib/llm");
+    const generate = createLlm(f.config.llm, {
+        fetchFn: async () => Response.json({ choices: [{ message: { content: JSON.stringify({ tasks: planned }) } }] })
+    });
+    const app = await createApp({ config: f.config, store: f.store, github: f.github, generate });
+    app.server.listen(0, "127.0.0.1");
+    await once(app.server, "listening");
+    t.after(() => { if (app.server.listening) return app.close(); });
+    const origin = "http://127.0.0.1:" + app.server.address().port;
+    const send = (path, body, method = "POST", headers = {}) => fetch(origin + path, {
+        method, headers: { "Content-Type": "application/json", Origin: origin, ...headers }, body: JSON.stringify(body)
+    });
+    const json = async (response, status) => {
+        const body = await response.json();
+        assert.equal(response.status, status, JSON.stringify(body));
+        return body;
+    };
+    const projectId = f.project.id;
+    await json(await send("/api/employees/karina", { groups: ["backend"] }, "PATCH"), 200);
+    const card = async (fields = {}) => f.store.put({
+        id: randomUUID(), requestId: randomUUID(), projectId, confirmedAt: "2026-12-03",
+        title: "Занятость", assigneeId: "karina", column: "todo", estimatedHours: 3, ...fields
+    });
+    const [assigned, later, foreign, spare] = await Promise.all([
+        card(), card({ estimatedHours: 30 }), card({ projectId: other.id, estimatedHours: 40 }),
+        card({ assigneeId: null, estimatedHours: 1, requiredGroups: ["backend"] })
+    ]);
+    const config = {
+        projectId, id: randomUUID(), name: "Основной", startDate: "2026-12-01", endDate: "2026-12-07",
+        taskIds: [spare.id], availability: { karina: 6 }
+    };
+    const sprint = async (patch) => json(await send("/api/sprints", { ...config, id: randomUUID(), ...patch }), 201);
+    await sprint({ id: config.id });
+    await sprint({ startDate: "2026-12-07", endDate: "2026-12-09", taskIds: [assigned.id] });
+    await sprint({ startDate: "2026-12-06", taskIds: [assigned.id] });
+    await sprint({ startDate: "2026-12-08", endDate: "2026-12-16", taskIds: [later.id] });
+    await sprint({ projectId: other.id, taskIds: [foreign.id] });
+    const initialTasks = f.store.list().length;
+    const { tasks: drafts } = await json(await send("/api/ai/decompose", { projectId, prompt: "Добавить выгрузку CSV" }), 200);
+    const base = { projectId, sprintId: config.id, sprintRevision: 0, drafts };
+    const preview = (body = base) => send("/api/sprints/plan-preview", body);
+    const save = (body, headers) => send("/api/sprints/plan", body, "POST", headers);
+    const first = await json(await preview(), 200);
+    assert.deepEqual(first.rows.map(({ assigneeId }) => assigneeId), ["karina", null]);
+    assert.equal(first.loads.find(({ employeeId }) => employeeId === "karina").assignedHours, 6);
+    assert.equal(f.store.list().length, initialTasks);
+
+    const stale = { ...base, version: first.version, requestId: randomUUID() };
+    assert.equal((await json(await save(stale, { "Sec-Fetch-Site": "cross-site" }), 403)).error.code, "origin");
+    await json(await send("/api/tasks/" + spare.id, { expectedRevision: 0, assigneeId: "karina" }, "PATCH"), 200);
+    assert.equal((await json(await save(stale), 409)).error.code, "sprint_plan_changed");
+    assert.equal(f.store.list().length, initialTasks);
+    assert.equal(f.store.sprints().find(({ id }) => id === config.id).revision, 0);
+
+    const current = await json(await preview(), 200);
+    assert.deepEqual(current.rows.map(({ assigneeId }) => assigneeId), [null, "karina"]);
+    const manual = { ...base, choices: { "draft-0": "karina" } };
+    const conflict = await json(await preview(manual), 200);
+    assert.equal(conflict.rows[0].conflict, true);
+    assert.equal((await json(await save({ ...manual, requestId: randomUUID(), version: conflict.version }), 409)).error.code, "sprint_plan_conflict");
+    const request = { ...base, version: current.version, requestId: randomUUID() };
+    const competing = { ...request, requestId: randomUUID() };
+    const responses = await Promise.all([save(request), save(request), save(competing)]);
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201, 409]);
+    const taskIds = (await responses[0].json()).taskIds;
+    assert.deepEqual((await responses[1].json()).taskIds, taskIds);
+    assert.equal((await responses[2].json()).error.code, "sprint_changed");
+    assert.equal((await json(await save({ ...request, drafts: drafts.slice(0, 1) }), 409)).error.code, "sprint_plan_request");
+
+    const cards = f.store.list().filter(({ id }) => taskIds.includes(id));
+    assert.equal(f.store.list().length, initialTasks + drafts.length);
+    assert.deepEqual(cards.map(({ title, description, estimatedHours, requiredGroups, column, projectId, assigneeId, branch }) => ({
+        title, description, estimatedHours, requiredGroups, column, projectId, assigneeId, branch
+    })), drafts.map((draft, index) => ({ ...draft, column: "backlog", projectId, assigneeId: index ? "karina" : null, branch: null })));
+    assert.ok(cards.every(({ confirmedAt }) => confirmedAt));
+    const selected = f.store.sprints().find(({ id }) => id === config.id);
+    assert.deepEqual(selected.taskIds, [...taskIds, spare.id].sort());
+    assert.equal(selected.revision, 1);
+    assert.equal(f.github.creates, 0);
+    const branchPath = "/api/tasks/" + cards[0].id + "/confirm";
+    const { task } = await json(await send(branchPath, {}), 200);
+    assert.equal(task.state, "branch_created");
+    assert.equal(task.column, "backlog");
+    assert.equal(task.description, cards[0].description);
+    assert.equal((await json(await send(branchPath, {}), 200)).task.branch, task.branch);
+    assert.equal(f.github.creates, 1);
+
+    await app.close();
+    const reopened = await new TaskStore(f.dir).open();
+    try {
+        const projects = new ProjectService(reopened, f.github);
+        const service = new SprintService(reopened, projects);
+        assert.deepEqual(await service.savePlan(request), { taskIds, created: false });
+        assert.equal(reopened.list().length, initialTasks + drafts.length);
+    } finally {
+        await reopened.close();
+    }
+});
