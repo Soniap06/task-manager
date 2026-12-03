@@ -1023,3 +1023,32 @@ test("kanban cards have no transfer arrows and retain drag support", async () =>
     assert.equal(typeof card.listeners.dragstart, "function");
     assert.equal(descendants(card).some((node) => ["←", "→"].includes(node.textContent) || node.className === "task-buttons"), false);
 });
+
+test("archiving removes the card from its column and restoring returns it to the same column", async () => {
+    let card = task({ column: "review", title: "<b>Отложенная задача</b>" });
+    const f = browser(async (url, options) => {
+        if (url === "/api/employees") return [];
+        if (url.endsWith("/archive")) {
+            const body = JSON.parse(options.body);
+            assert.equal(body.projectId, projectA.id);
+            assert.equal(body.expectedRevision, card.editRevision || 0);
+            card = { ...card, archivedAt: body.archived ? "2026-12-03T19:00:00.000Z" : null, editRevision: body.expectedRevision + 1 };
+            return { task: card };
+        }
+        const archived = new URL(url, "http://localhost").searchParams.get("archived") === "true";
+        return { tasks: Boolean(card.archivedAt) === archived ? [card] : [] };
+    });
+    await tick();
+    f.nodes.review.children[0].children[0].listeners.click();
+    await f.nodes.archiveTask.listeners.click();
+    assert.equal(f.nodes.taskDialog.open, false);
+    assert.equal(f.nodes.review.children.length, 0);
+    await f.nodes.openTaskArchive.listeners.click();
+    assert.equal(f.nodes.taskArchiveDialog.open, true);
+    const nodes = descendants(f.nodes.taskArchiveList);
+    assert.ok(nodes.some((node) => node.textContent === card.title));
+    await nodes.find((node) => node.textContent === "Вернуть на доску").listeners.click();
+    assert.equal(f.nodes.taskArchiveList.children.length, 0);
+    assert.equal(f.nodes.review.children.length, 1);
+    assert.equal(f.nodes.todo.children.length, 0);
+});
