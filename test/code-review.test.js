@@ -90,3 +90,71 @@ test("an abandoned running review can be recovered after its lease expires", asy
     assert.equal(result.state, "completed");
     assert.equal(f.github.reviews.length, 1);
 });
+
+test("new commits replace the previous card result, including a queued review after a stale result", async (t) => {
+    const f = await reviewFixture(t);
+    await f.service.review(f.project.id, 7, false);
+    f.github.headSha = "b".repeat(40);
+    f.service.generate = async () => {
+        assert.equal(f.tasks.find("task-1").review.headSha, "b".repeat(40));
+        assert.equal(f.tasks.find("task-1").review.state, "running");
+        f.github.headSha = "c".repeat(40);
+        return { comments: [] };
+    };
+    assert.equal((await f.service.review(f.project.id, 7, false)).state, "stale");
+    f.service.generate = async () => ({ comments: [] });
+    assert.equal((await f.service.handleWebhook({ type: "pull_request", action: "synchronize", projectId: f.project.id, number: 7 })).state, "completed");
+    assert.equal(f.tasks.find("task-1").review.headSha, "c".repeat(40));
+    assert.equal(f.tasks.find("task-1").review.state, "completed");
+    assert.deepEqual(f.github.reviews.map((review) => review.commitId), [sha, "c".repeat(40)]);
+});
+
+for (const partial of [false, true]) {
+    test(`lost GitHub response recovers the published ${partial ? "partial" : "full"} review without publishing again`, async (t) => {
+        let generations = 0;
+        const f = await reviewFixture(t, async () => { generations++; return { comments: [] }; });
+        const original = f.github.forRepository.bind(f.github);
+        let loseResponse = true;
+        f.github.forRepository = (project) => {
+            const client = original(project);
+            const submit = client.submitPullRequestReview;
+            const files = client.listPullRequestFiles;
+            client.listPullRequestFiles = async () => [
+                ...await files(),
+                ...(partial ? [{ filename: "image.png" }] : [])
+            ];
+            client.submitPullRequestReview = async (...args) => {
+                const published = await submit(...args);
+                if (loseResponse) { loseResponse = false; throw new Error("Response lost"); }
+                return published;
+            };
+            return client;
+        };
+        assert.equal((await f.service.review(f.project.id, 7, false)).state, "error");
+        assert.equal(f.github.reviews.length, 1);
+        // Recreate the service to simulate restarting with the persisted run ID.
+        const restarted = new CodeReviewService({
+            tasks: f.tasks, projects: f.projects, generate: f.service.generate,
+            database: f.database, workspace: f.workspace, store: f.store
+        });
+        const restored = await restarted.retryTask("task-1");
+        assert.equal(restored.state, partial ? "limited" : "completed");
+        assert.equal(f.tasks.find("task-1").review.reviewUrl, restored.reviewUrl);
+        assert.equal(f.tasks.find("task-1").review.state, restored.state);
+        assert.ok(!restored.summary.includes("<!--"));
+        await restarted.retryTask("task-1");
+        assert.equal(generations, 1);
+        assert.equal(f.github.reviews.length, 1);
+    });
+}
+
+test("failure to reconcile published reviews prevents another submission", async (t) => {
+    const f = await reviewFixture(t);
+    const original = f.github.forRepository.bind(f.github);
+    f.github.forRepository = (project) => ({
+        ...original(project),
+        findPullRequestReview: async () => { throw new Error("GitHub unavailable"); }
+    });
+    assert.equal((await f.service.review(f.project.id, 7, false)).state, "error");
+    assert.equal(f.github.reviews.length, 0);
+});

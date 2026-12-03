@@ -37,6 +37,10 @@ function githubStub() {
                 },
                 async getPullRequest(number) { return { number, state: "open", draft: root.pullRequestDraft, headSha: root.headSha, head: "feat/test", base: "main", title: "Тестовая задача" }; },
                 async listPullRequestFiles() { return [{ filename: "src/app.js", patch: "@@ -1,1 +1,2 @@\n unchanged\n+changed" }]; },
+                async findPullRequestReview(number, headSha, marker) {
+                    const index = root.reviews.findIndex((review) => review.number === number && review.commitId === headSha && review.body.includes(marker));
+                    return index < 0 ? null : { id: index + 1, url: `https://github.com/example/test/pull/${number}#pullrequestreview-${index + 1}`, body: root.reviews[index].body };
+                },
                 async submitPullRequestReview(number, input) {
                     root.reviews.push({ number, ...input });
                     return { id: root.reviews.length, url: `https://github.com/example/test/pull/${number}#pullrequestreview-${root.reviews.length}` };
