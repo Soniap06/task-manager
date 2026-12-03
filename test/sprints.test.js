@@ -157,6 +157,29 @@ test("sprint recommendations use saved hours and groups, and concurrent confirma
         projectId: f.project.id, ...context, ...fields
     });
     const before = f.store.list();
+    const plan = (fields = {}) => send("/api/sprints/plan-preview", { projectId: f.project.id, ...context, ...fields });
+    const initialPlan = await json(await plan(), 200);
+    assert.deepEqual(initialPlan.rows.map(({ id, assigneeId }) => [id, assigneeId]), [[first.id, "karina"], [second.id, "sofia"]]);
+    const revisedPlan = await json(await plan({ choices: { [first.id]: "sofia" } }), 200);
+    assert.deepEqual(revisedPlan.rows.map(({ assigneeId }) => assigneeId), ["sofia", "karina"]);
+    const conflictPlan = await json(await plan({ choices: { [first.id]: "sofia", [second.id]: "sofia" } }), 200);
+    assert.deepEqual(conflictPlan.rows.map(({ assigneeId, conflict }) => [assigneeId, conflict]), [["sofia", false], [null, true]]);
+    assert.match(conflictPlan.rows[1].issue, /Недостаточно.*часов/);
+    const drafts = ["Обработать запрос", "Написать тесты", "Обновить API"].map((title) => ({
+        title, description: "Проверить " + title, estimatedHours: 3, requiredGroups: ["backend"]
+    }));
+    const draftPlan = await json(await plan({ drafts }), 200);
+    assert.deepEqual(draftPlan.rows.map(({ assigneeId }) => assigneeId), ["karina", "sofia", null]);
+    assert.deepEqual(draftPlan.loads.filter(({ capacity }) => capacity !== null).map(({ availableHours }) => availableHours).sort(), [0.5, 2.5]);
+    assert.match(draftPlan.rows[2].issue, /Нет исполнителя/);
+    assert.equal((await json(await plan({ drafts: [{ ...drafts[0], estimatedHours: -1 }] }), 400)).error.code, "task_hours");
+    assert.equal((await json(await plan({ choices: { [outside.id]: "karina" } }), 409)).error.code, "sprint_plan_changed");
+    assert.equal((await json(await plan({ sprintRevision: 1 }), 409)).error.code, "sprint_changed");
+    assert.equal((await json(await plan({ projectId: randomUUID() }), 404)).error.code, "project_not_found");
+    assert.equal((await fetch(origin + "/api/sprints/plan-preview", {
+        method: "POST", headers: { Origin: "https://other.example", "Content-Type": "application/json" }, body: "{}"
+    })).status, 403);
+    assert.deepEqual(f.store.list(), before);
     const recommendation = await json(await preview(first), 200);
     assert.equal(recommendation.recommendedId, "karina");
     const [karina, sofia] = recommendation.candidates;

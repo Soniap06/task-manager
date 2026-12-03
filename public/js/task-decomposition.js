@@ -1,8 +1,9 @@
-function setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups }) {
+function setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups, openSprintPlan }) {
     const dialog = byId("decompositionDialog");
     const source = byId("decompositionSource");
     const generate = byId("generateDecomposition");
     const add = byId("appendSubtask");
+    const plan = byId("planSubtasks");
     const editor = byId("decompositionEditor");
     const list = byId("decompositionList");
     const status = byId("decompositionStatus");
@@ -37,6 +38,8 @@ function setupTaskDecomposition({ byId, api, element, currentProject, taskInput,
         editor.disabled = draft.pending;
         add.disabled = draft.pending || draft.tasks.length >= limits.maxDraftTasks;
         byId("decompositionNote").hidden = draft.tasks.length === 0;
+        plan.hidden = draft.tasks.length === 0;
+        plan.disabled = draft.pending;
     };
 
     function row(task, draft) {
@@ -121,6 +124,12 @@ function setupTaskDecomposition({ byId, api, element, currentProject, taskInput,
         dialog.showModal();
     });
     byId("closeDecomposition").addEventListener("click", () => dialog.close());
+    plan.addEventListener("click", () => {
+        const draft = shown();
+        if (!draft || draft.pending || !draft.tasks.length) return;
+        const drafts = draft.tasks.map((task) => ({ ...task, requiredGroups: [...task.requiredGroups] }));
+        return openSprintPlan({ projectId: draft.projectId, drafts, parent: dialog, opener: plan });
+    });
     source.addEventListener("input", () => {
         const draft = shown();
         draft.source = source.value;

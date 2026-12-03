@@ -826,8 +826,9 @@ function renderConfirmedEditor(task, container) {
 }
 
 byId("closeTaskDialog").addEventListener("click", () => byId("taskDialog").close());
-setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups });
-setupSprintEditor({ byId, api, element, currentProject, refreshBoard });
+const openSprintPlan = setupSprintPlan({ byId, api, element, currentProject });
+setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups, openSprintPlan });
+setupSprintEditor({ byId, api, element, currentProject, refreshBoard, openSprintPlan });
 
 toggleTaskComposer.addEventListener("click", () => {
     const open = taskComposer.hidden;

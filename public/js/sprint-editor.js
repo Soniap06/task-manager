@@ -1,4 +1,4 @@
-function setupSprintEditor({ byId, api, element, currentProject, refreshBoard }) {
+function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, openSprintPlan }) {
     const dialog = byId("sprintDialog");
     const content = byId("sprintContent");
     const picker = byId("sprintSelect");
@@ -16,6 +16,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
     const assignmentStatus = byId("sprintAssignmentStatus");
     const assignmentResult = byId("sprintAssignmentResult");
     const previewButton = byId("previewSprintAssignment");
+    const batchButton = byId("planSprintCards");
     const applyButton = byId("applySprintAssignment");
     const hoursText = (hours) => `${hours.toLocaleString("ru-RU")} ч`;
     let view;
@@ -94,6 +95,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
         assignmentResult.hidden = true;
         const saved = hasSavedPlanningInputs(state);
         previewButton.disabled = !saved || !assignmentTask.value;
+        batchButton.disabled = !saved;
         assignmentStatus.textContent = saved ? "" : "Сохраните состав и часы спринта перед подбором.";
     }
 
@@ -102,6 +104,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
         const tasks = state.tasks.filter((task) => state.selected.has(task.id) &&
             (task.branch || task.confirmedAt) && (task.column || task.status) !== "done");
         assignment.hidden = tasks.length === 0;
+        batchButton.hidden = !tasks.some((task) => !task.assigneeId);
         assignmentTask.replaceChildren(...tasks.map((task) => {
             const option = element("option", "", task.title);
             option.value = task.id;
@@ -198,6 +201,11 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
     });
     byId("closeSprints").addEventListener("click", () => dialog.close());
     picker.addEventListener("change", () => edit(view, picker.value));
+    batchButton.addEventListener("click", () => {
+        const state = view;
+        if (!isCurrent(state) || state.saving || !hasSavedPlanningInputs(state)) return;
+        return openSprintPlan({ projectId: state.projectId, sprintId: state.sprint.id, parent: dialog, opener: batchButton });
+    });
     assignmentTask.addEventListener("change", () => resetAssignment(view));
     assignmentEmployee.addEventListener("change", () => {
         applyButton.disabled = assignmentEmployee.value === view.proposal?.task.assigneeId;
@@ -258,7 +266,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard })
             if (isCurrent(state)) {
                 state.tasks = state.tasks.map((item) => item.id === task.id ? task : item);
                 renderWorkload(state);
-                resetAssignment(state);
+                renderAssignment(state);
                 assignmentStatus.textContent = "Исполнитель назначен.";
             }
             if (currentProject()?.id === state.projectId) await refreshBoard({ background: true }).catch(() => {});

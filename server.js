@@ -32,6 +32,7 @@ assets.set("/js/task-work-status.js", ["public/js/task-work-status.js", "text/ja
 assets.set("/js/employee-options.js", ["public/js/employee-options.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/decomposition-draft.js", ["public/js/decomposition-draft.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/task-decomposition.js", ["public/js/task-decomposition.js", "text/javascript; charset=utf-8"]);
+assets.set("/js/sprint-plan.js", ["public/js/sprint-plan.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/sprint-editor.js", ["public/js/sprint-editor.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/app.js", ["public/js/app.js", "text/javascript; charset=utf-8"]);
 assets.set("/css/style.css", ["public/css/style.css", "text/css; charset=utf-8"]);
@@ -42,7 +43,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
     }
     store = store || await new TaskStore(config.dataDir).open();
     const projects = new ProjectService(store, github);
-    generate = singleGeneration(generate);
+    const closeLlm = generate.close?.bind(generate);
+    generate = singleGeneration(generate, config.llm.endpoints?.length || 1);
     const tasks = new TaskService(store, github, generate, projects);
     const pullRequests = new PullRequestService(tasks, projects);
     const loginLimit = createWindowLimit(30, 60_000);
@@ -57,12 +59,14 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
     } catch (error) {
         database?.close();
         await store.close();
+        closeLlm?.();
         throw error;
     }
     const sprints = new SprintService(store, projects, () => workspace.employees());
     try { await tasks.recover(); } catch (error) {
         database.close();
         await store.close();
+        closeLlm?.();
         throw error;
     }
     const json = (response, status, body) => {
@@ -191,6 +195,18 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 json(response, 200, { tasks: tasks.list(projectId) });
                 return;
             }
+            if (request.method === "POST" && route === "/api/sprints/plan-preview") {
+                if (request.headers.origin && request.headers.origin !== origin) {
+                    throw new AppError(403, "origin", "Операция разрешена только со страницы приложения.");
+                }
+                if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+                    throw new AppError(415, "content_type", "Используйте application/json.");
+                }
+                const body = await readJson(request, 65_536);
+                if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
+                json(response, 200, sprints.previewPlan(body));
+                return;
+            }
             const sprintUpdate = route.match(/^\/api\/sprints\/([a-f\d-]{36})$/i);
             if (request.method === "GET" && route === "/api/sprints") {
                 json(response, 200, { sprints: sprints.list(url.searchParams.get("projectId")) });
@@ -313,6 +329,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
         await tasks.queue;
         await projects.queue;
         await codeReview.close();
+        closeLlm?.();
         await store.close();
         database.close();
     };
