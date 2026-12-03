@@ -7,6 +7,7 @@ const { specification } = require("./helpers");
 
 class Element {
     constructor(tag = "div") { this.tag = tag; this.children = []; this.listeners = {}; this.dataset = {}; this.value = ""; this.disabled = false; }
+    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); }
     addEventListener(name, callback) { this.listeners[name] = callback; }
     appendChild(child) { child.parent = this; this.children.push(child); return child; }
     replaceChildren(...children) { this.children = []; children.forEach((child) => this.appendChild(child)); }
@@ -51,11 +52,123 @@ function browser(handler, draft = null, page = "index", search = "", session = n
             return { ok: !result?.__status || result.__status < 400, status: result?.__status || 200, json: async () => result };
         }
     });
-    if (page === "index") vm.runInContext(fs.readFileSync(require.resolve("../public/js/task-decomposition.js"), "utf8"), context);
+    if (page === "index") {
+        for (const file of ["task-decomposition.js", "sprint-editor.js"]) {
+            vm.runInContext(fs.readFileSync(require.resolve("../public/js/" + file), "utf8"), context);
+        }
+    }
     vm.runInContext(fs.readFileSync(require.resolve(page === "index" ? "../script.js" : "../projects.js"), "utf8"), context);
     return { nodes, storage, session, context, calls, intervals };
 }
 const task = (patch = {}) => ({ ...specification, branch: "feat/example", projectId: projectA.id, repository: projectA.fullName, id: "task-1", column: "todo", state: "branch_created", branchUrl: "https://github.com/example/books/tree/feat/example", ...patch });
+
+test("sprint workload tracks selected unfinished cards and edited hours without saving", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 0, projectId: projectA.id, name: "Первый спринт",
+        startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["a", "b", "c", "d", "f"],
+        availability: { karina: 2, qwen: 0 }
+    };
+    const cards = [
+        task({ id: "a", assigneeId: "karina", estimatedHours: 3.5 }),
+        task({ id: "b", assigneeId: "karina", estimatedHours: null }),
+        task({ id: "c", assigneeId: null, estimatedHours: 2 }),
+        task({ id: "d", assigneeId: "karina", estimatedHours: 99, column: "done" }),
+        task({ id: "e", assigneeId: "karina", estimatedHours: 99 }),
+        task({ id: "f", assigneeId: "sofia", estimatedHours: 1 })
+    ];
+    const f = browser(async (url, options) => {
+        assert.ok(!options.method || options.method === "GET");
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) {
+            assert.equal(new URLSearchParams(url.split("?")[1]).get("projectId"), projectA.id);
+            return { tasks: cards };
+        }
+        return [{ id: "karina", name: "Карина" }, { id: "sofia", name: "София" }, { id: "qwen", name: "Qwen" }];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    const [karina, sofia, qwen] = f.nodes.sprintAvailability.children;
+    const [input] = karina.children[0].children;
+    const [load, balance] = karina.children[1].children;
+    assert.equal(f.nodes.sprintWorkload.textContent, "Незавершённые карточки · оценено 6,5 ч · без оценки — 1 · без исполнителя — 1");
+    assert.equal(load.textContent, "Загрузка 3,5 ч · без оценки — 1");
+    assert.equal(balance.textContent, "Перегрузка на 1,5 ч");
+    assert.equal(balance.className, "sprint-overload");
+    assert.equal(sofia.children[1].children[1].textContent, "Часы не заданы");
+    assert.equal(qwen.children[1].children[1].textContent, "Остаток 0 ч");
+
+    input.value = "5";
+    input.listeners.input();
+    assert.equal(balance.textContent, "Остаток 1,5 ч");
+    assert.equal(balance.className, "");
+    const checkbox = f.nodes.sprintCards.children[0].children[0];
+    checkbox.checked = false;
+    checkbox.listeners.change();
+    assert.equal(f.nodes.sprintWorkload.textContent, "Незавершённые карточки · оценено 3 ч · без оценки — 1 · без исполнителя — 1");
+    assert.equal(balance.textContent, "Остаток 5 ч");
+    assert.ok(f.calls.every(({ options }) => !options.method || options.method === "GET"));
+});
+
+test("sprint recommends from saved inputs and waits for an explicit confirmation", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 3, projectId: projectA.id, name: "Спринт",
+        startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["ready", "done", "draft"],
+        availability: { karina: 4 }
+    };
+    let cards = [
+        task({ id: "ready", editRevision: 2, estimatedHours: 3, assigneeId: null }),
+        task({ id: "done", column: "done" }),
+        task({ id: "draft", branch: null, state: "draft_ready" })
+    ];
+    const context = { sprintId: sprint.id, sprintRevision: 3, expectedRevision: 2 };
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url === "/api/tasks/ready/assignment-preview") {
+            assert.equal(options.method, "POST");
+            assert.deepEqual(JSON.parse(options.body), { ...context, projectId: projectA.id });
+            return {
+                ready: true, estimatedHours: 3, recommendedId: "karina",
+                candidates: [
+                    { employeeId: "karina", name: "Карина", capacity: 4, projectedHours: 3, eligible: true },
+                    { employeeId: "sofia", name: "София", eligible: false }
+                ]
+            };
+        }
+        if (url === "/api/tasks/ready") {
+            assert.equal(options.method, "PATCH");
+            assert.deepEqual(JSON.parse(options.body), { ...context, assigneeId: "karina", assignmentMode: "recommended" });
+            const updated = { ...cards[0], assigneeId: "karina", editRevision: 3 };
+            cards = [updated, ...cards.slice(1)];
+            return { task: updated };
+        }
+        return [{ id: "karina", name: "Карина" }];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    assert.deepEqual(f.nodes.sprintAssignmentTask.children.map((option) => option.value), ["ready"]);
+    await f.nodes.previewSprintAssignment.listeners.click();
+    assert.equal(f.nodes.sprintAssignmentResult.hidden, false);
+    assert.equal(f.nodes.sprintAssignmentEmployee.children[0].textContent, "Карина · останется 1 ч");
+    assert.equal(f.nodes.sprintAssignmentEmployee.children.length, 1);
+    assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
+
+    const input = f.nodes.sprintAvailability.children[0].children[0].children[0];
+    input.value = "4.5";
+    input.listeners.input();
+    assert.equal(f.nodes.previewSprintAssignment.disabled, true);
+    assert.equal(f.nodes.sprintAssignmentResult.hidden, true);
+    await f.nodes.applySprintAssignment.listeners.click();
+    assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
+
+    input.value = "4";
+    input.listeners.input();
+    await f.nodes.previewSprintAssignment.listeners.click();
+    await f.nodes.applySprintAssignment.listeners.click();
+    assert.equal(f.nodes.sprintAssignmentStatus.textContent, "Исполнитель назначен.");
+    assert.equal(f.nodes.sprintAvailability.children[0].children[1].children[1].textContent, "Остаток 1 ч");
+    assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
+});
 
 test("decomposition editor preserves revised tasks and the source after a failed replacement", async () => {
     let requests = 0;
@@ -150,7 +263,13 @@ test("browser guards double Enter and renders model output as text", async () =>
         return { task: task({ title: "<img src=x onerror=alert(1)>" }) };
     });
     await tick();
+    assert.equal(f.nodes.taskComposer.hidden, true);
+    f.nodes.toggleTaskComposer.listeners.click();
+    assert.equal(f.nodes.taskComposer.hidden, false);
     f.nodes.taskInput.value = "Новая задача";
+    f.nodes.toggleTaskComposer.listeners.click();
+    f.nodes.toggleTaskComposer.listeners.click();
+    assert.equal(f.nodes.taskInput.value, "Новая задача");
     const first = f.nodes.addTaskButton.listeners.click();
     await tick();
     f.nodes.taskInput.listeners.keydown({ key: "Enter", preventDefault() {} });
@@ -160,6 +279,7 @@ test("browser guards double Enter and renders model output as text", async () =>
     await first;
     assert.equal(f.nodes.todo.children[0].children[0].textContent, "<img src=x onerror=alert(1)>");
     assert.equal(f.nodes.addTaskButton.disabled, false);
+    assert.equal(f.nodes.taskComposer.hidden, true);
     assert.equal(f.storage.size, 0);
 });
 
@@ -173,9 +293,16 @@ test("browser retains the same requestId after a lost response", async () => {
         return { task: task({ state: "branch_error", error: { message: "Недостаточно прав" } }) };
     });
     await tick();
+    f.nodes.toggleTaskComposer.listeners.click();
     f.nodes.taskInput.value = "Новая задача";
     await f.nodes.addTaskButton.listeners.click();
     assert.equal(f.storage.size, 1);
+    assert.equal(f.nodes.taskComposer.hidden, false);
+    const pending = JSON.parse(f.storage.get(draftKey(projectA.id)));
+    const reloaded = browser(async () => ({ tasks: [] }), pending);
+    await tick();
+    assert.equal(reloaded.nodes.taskComposer.hidden, false);
+    assert.equal(reloaded.nodes.taskInput.value, "Новая задача");
     await f.nodes.addTaskButton.listeners.click();
     assert.equal(ids[0], ids[1]);
     assert.equal(f.storage.size, 0);
