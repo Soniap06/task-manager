@@ -45,13 +45,14 @@ test("HTTP: creates, reloads, repeats and moves a task with one GitHub branch", 
     assert.equal(board.tasks[0].pullRequest.status, "created");
 });
 
-test("moving a confirmed task to Review creates one linked pull request, including repeated transitions", async (t) => {
+test("moving a confirmed task to Review preserves its original base and creates one linked pull request", async (t) => {
     const f = await start(t);
     const headers = { "Content-Type": "application/json", Origin: f.origin };
     const createdResponse = await fetch(`${f.origin}/api/tasks`, { method: "POST", headers, body: JSON.stringify({ projectId: f.project.id, requestId: randomUUID(), title: "Проверить задачу", useAi: false }) });
     const draft = (await createdResponse.json()).task;
     const confirmedResponse = await fetch(`${f.origin}/api/tasks/${draft.id}/confirm`, { method: "POST", headers, body: JSON.stringify(draft) });
     const confirmed = (await confirmedResponse.json()).task;
+    await f.projects.update(f.project.id, { baseBranch: "develop" });
     const move = () => fetch(`${f.origin}/api/tasks/${draft.id}/column`, { method: "POST", headers, body: JSON.stringify({ column: "review" }) });
     const first = (await (await move()).json()).task;
     assert.equal(first.column, "review");
@@ -61,6 +62,7 @@ test("moving a confirmed task to Review creates one linked pull request, includi
     const second = (await (await move()).json()).task;
     assert.equal(second.pullRequest.number, first.pullRequest.number);
     assert.equal(f.github.pullRequestCreates, 1);
+    assert.equal(f.github.pullRequests[0].base, confirmed.baseBranch);
     assert.equal(confirmed.branch, first.branch);
 });
 
