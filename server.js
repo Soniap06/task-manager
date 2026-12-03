@@ -8,6 +8,7 @@ const { createLlm } = require("./lib/llm");
 const { TaskStore } = require("./lib/store");
 const { TaskService } = require("./lib/tasks");
 const { PullRequestService } = require("./lib/pull-requests");
+const { CodeReviewService } = require("./lib/code-review-service");
 const { ProjectService } = require("./lib/projects");
 const { AppError, publicError } = require("./lib/errors");
 const { readJson, readRaw } = require("./lib/http-json");
@@ -45,10 +46,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
     const loginLimit = createWindowLimit(30, 60_000);
     let database;
     let workspace;
+    let codeReview;
     const auth = createAuth({ ...config.auth, secure: Boolean(config.sharedOrigin) });
     try {
         database = openDatabase(path.join(config.dataDir, "task-manager.sqlite"));
         workspace = new Workspace(database, store);
+        codeReview = new CodeReviewService({ tasks, projects, generate, database, workspace, store });
     } catch (error) {
         database?.close();
         await store.close();
@@ -84,7 +87,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             }
             if (request.method === "POST" && route === "/api/webhooks/github") {
                 const result = workspace.webhook(await readRaw(request), request.headers, config.webhookSecret);
-                json(response, result.duplicate ? 200 : 202, result);
+                json(response, result.duplicate ? 200 : 202, { ok: true, ...(result.duplicate ? { duplicate: true } : {}) });
+                if (!result.duplicate && result.event) codeReview.runInBackground(result.event);
                 return;
             }
             if (request.method === "GET" && route === "/api/health") {
@@ -203,11 +207,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const retry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/branch\/retry$/i);
             const move = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/column$/i);
             const pullRequestRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/pull-request\/retry$/i);
+            const reviewRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/review\/retry$/i);
             const planningPreview = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/assignment-preview$/i);
             const taskUpdate = route.match(/^\/api\/tasks\/([a-f\d-]{36})$/i);
             const projectMutation = request.method === "POST" && ["/api/projects", "/api/github/repositories/resolve"].includes(route);
             const employeeMutation = (request.method === "POST" && route === "/api/employees") || (request.method === "PATCH" && employee);
-            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || pullRequestRetry || projectMutation)) ||
+            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || pullRequestRetry || reviewRetry || projectMutation)) ||
                 (request.method === "PATCH" && (projectUpdate || taskUpdate))) {
                 if ((request.headers.origin && request.headers.origin !== origin) ||
                     ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
@@ -249,6 +254,10 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 else if (confirm) task = await tasks.confirm(confirm[1], body);
                 else if (retry) task = await tasks.retry(retry[1]);
                 else if (pullRequestRetry) task = await pullRequests.retry(pullRequestRetry[1]);
+                else if (reviewRetry) {
+                    await codeReview.retryTask(reviewRetry[1]);
+                    task = tasks.find(reviewRetry[1]);
+                }
                 else if (move && body.column === "review") task = await pullRequests.moveToReview(move[1]);
                 else if (move) task = await tasks.move(move[1], body.column);
                 else {
@@ -275,10 +284,11 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
         }
         await tasks.queue;
         await projects.queue;
+        await codeReview.close();
         await store.close();
         database.close();
     };
-    return { server, tasks, projects, store, close };
+    return { server, tasks, projects, store, codeReview, close };
 }
 
 async function main() {
