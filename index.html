@@ -38,6 +38,7 @@
         <label class="search-box"><span aria-hidden="true">⌕</span><input id="taskSearch" type="search" aria-label="Поиск по задачам" placeholder="Поиск по задачам"></label>
         <div class="board-actions">
             <button id="refreshButton" class="btn light" type="button" aria-label="Обновить доску" title="Обновить доску">↻</button>
+            <button id="openTaskArchive" class="btn light" type="button" disabled>Архив</button>
             <button id="openSprints" class="btn light" type="button" disabled>Спринты</button>
             <button id="toggleTaskComposer" class="btn primary" type="button" aria-controls="taskComposer" aria-expanded="false" disabled>Новая задача</button>
         </div>
@@ -100,9 +101,20 @@
 <dialog id="taskDialog" aria-labelledby="taskDialogTitle">
     <div class="task-dialog-header">
         <h2 id="taskDialogTitle"></h2>
-        <button id="closeTaskDialog" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
+        <div class="task-header-actions">
+            <button id="archiveTask" type="button">В архив</button>
+            <button id="closeTaskDialog" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
+        </div>
     </div>
     <div id="taskDialogContent"></div>
+</dialog>
+<dialog id="taskArchiveDialog" aria-labelledby="taskArchiveTitle">
+    <div class="task-dialog-header">
+        <h2 id="taskArchiveTitle">Архив карточек</h2>
+        <button id="closeTaskArchive" class="btn light" type="button" aria-label="Закрыть архив" autofocus>Закрыть ×</button>
+    </div>
+    <p id="taskArchiveStatus" role="status" aria-live="polite"></p>
+    <ul id="taskArchiveList" aria-label="Архивные карточки"></ul>
 </dialog>
 <dialog id="decompositionDialog" aria-labelledby="decompositionTitle">
     <div class="task-dialog-header">

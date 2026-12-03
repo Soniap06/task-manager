@@ -6,6 +6,8 @@ const toggleTaskComposer = byId("toggleTaskComposer");
 const connectionStatus = byId("connectionStatus");
 const feedback = byId("feedback");
 const columns = ["backlog", "todo", "progress", "review", "done"];
+const columnNames = { backlog: "Backlog", todo: "To Do", progress: "In Progress", review: "Review", done: "Done" };
+const archiveDialog = byId("taskArchiveDialog");
 const branchPrefixes = { feature: "feat", fix: "fix", tests: "test", docs: "docs" };
 const taskTypeLabels = { feature: "Новая функция", fix: "Исправление", tests: "Тесты", docs: "Документация" };
 const draftPrefix = "task-manager.pending-create.v2:";
@@ -17,6 +19,7 @@ let activeProjectId = "";
 let boardTasks = [];
 let boardVersion = 0;
 let openTaskId = null;
+let archiveView;
 let employees = [];
 const editorDrafts = new Map();
 const interviewPages = new Map();
@@ -112,6 +115,7 @@ function updateControls() {
     byId("skipAi").disabled = busy || !writable;
     byId("openDecomposition").disabled = busy || !project || project.archived;
     byId("openSprints").disabled = !project || project.archived;
+    byId("openTaskArchive").disabled = busy || !activeProjectId;
     toggleTaskComposer.disabled = !project || project.archived;
     addTaskButton.textContent = busy ? "Подготавливаем карточку…" : "Подготовить карточку";
     byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : "Выберите проект на странице «Проекты», чтобы начать работу.";
@@ -122,6 +126,7 @@ async function selectProject(id) {
     const changed = activeProjectId !== id;
     if (changed) {
         byId("taskDialog").close();
+        if (archiveDialog.open) archiveDialog.close();
         if (byId("decompositionDialog").open) byId("decompositionDialog").close();
         if (byId("sprintDialog").open) byId("sprintDialog").close();
     }
@@ -199,16 +204,94 @@ async function addTask() {
             taskInput.value = "";
             if (document.activeElement && taskComposer.contains(document.activeElement)) toggleTaskComposer.focus();
             setTaskComposerOpen(false);
-            boardTasks = [...boardTasks.filter((item) => item.id !== task.id), task];
-            if (!task.branch) {
+            if (!task.archivedAt) boardTasks = [...boardTasks.filter((item) => item.id !== task.id), task];
+            if (!task.archivedAt && !task.branch) {
                 openTaskId = task.id;
                 renderTaskDetails();
                 if (!byId("taskDialog").open) byId("taskDialog").showModal();
             }
         }
-        feedback.textContent = `${project.fullName}: ${task.state === "branch_created" ? "задача и ветка созданы" : "черновик сохранён — откройте карточку для проверки"}.`;
+        feedback.textContent = `${project.fullName}: ${task.archivedAt ? "карточка уже в архиве" : task.state === "branch_created" ? "задача и ветка созданы" : "черновик сохранён — откройте карточку для проверки"}.`;
     } catch (error) { showError(error); }
     finally { busy = false; updateControls(); }
+}
+
+function renderTaskArchive(view) {
+    const list = byId("taskArchiveList");
+    const status = byId("taskArchiveStatus");
+    list.replaceChildren();
+    status.textContent = view.message || (view.tasks.length ? "" : "В архиве пока нет карточек.");
+    for (const task of view.tasks) {
+        const row = element("li", "archive-task");
+        const details = element("div");
+        details.appendChild(element("strong", "", task.title));
+        details.appendChild(element("p", "archive-task-column", columnNames[task.column] || columnNames.todo));
+        row.appendChild(details);
+        const restore = element("button", "btn light", "Вернуть на доску");
+        restore.type = "button";
+        restore.disabled = busy;
+        restore.setAttribute("aria-label", `Вернуть на доску: ${task.title}`);
+        restore.addEventListener("click", () => changeTaskArchive(task, false));
+        row.appendChild(restore);
+        list.appendChild(row);
+    }
+}
+
+async function loadTaskArchive(view, message = "") {
+    try {
+        const { tasks } = await api(`/api/tasks?projectId=${encodeURIComponent(view.projectId)}&archived=true`);
+        if (archiveView !== view || !archiveDialog.open) return;
+        view.tasks = tasks.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt));
+        view.message = message;
+    } catch (error) {
+        view.message = error.message;
+    }
+    if (archiveView === view && archiveDialog.open) renderTaskArchive(view);
+}
+
+async function changeTaskArchive(task, archived) {
+    const projectId = task.projectId || "legacy";
+    if (busy || activeProjectId !== projectId) return;
+    const view = archiveView;
+    busy = true;
+    boardVersion++;
+    updateControls();
+    if (!archived) renderTaskArchive(view);
+    let restored = false;
+    try {
+        const { task: result } = await api(`/api/tasks/${task.id}/archive`, {
+            method: "POST", body: JSON.stringify({ projectId, archived, expectedRevision: task.editRevision || 0 })
+        });
+        if (activeProjectId !== projectId) return;
+        taskActionErrors.delete(task.id);
+        boardTasks = boardTasks.filter((item) => item.id !== task.id);
+        if (archived) {
+            byId("taskDialog").close();
+            feedback.textContent = "Карточка перемещена в архив.";
+        } else {
+            boardTasks.push(result);
+            view.tasks = view.tasks.filter((item) => item.id !== task.id);
+            view.message = "Карточка возвращена на доску.";
+            feedback.textContent = view.message;
+            restored = true;
+        }
+    } catch (error) {
+        if (activeProjectId !== projectId) return;
+        if (archived) {
+            taskActionErrors.set(task.id, error.message);
+            if (error.code === "task_changed") await refreshBoard().catch(showError);
+        } else {
+            view.message = error.message;
+            if (error.code === "task_changed") await loadTaskArchive(view, error.message);
+        }
+    } finally {
+        busy = false;
+        updateControls();
+        if (view && archiveView === view && archiveDialog.open) {
+            renderTaskArchive(view);
+            if (restored) byId("closeTaskArchive").focus();
+        }
+    }
 }
 
 async function updateTask(task, action, body = {}) {
@@ -328,6 +411,7 @@ function renderTaskDetails() {
     const task = boardTasks.find((item) => item.id === openTaskId);
     if (!task) { byId("taskDialog").close(); return; }
     const editingConfirmed = confirmedEditorDrafts.has(task.id);
+    byId("archiveTask").disabled = busy || editingConfirmed;
     byId("taskDialogTitle").textContent = task.title;
     const content = byId("taskDialogContent");
     content.replaceChildren();
@@ -838,6 +922,21 @@ addTaskButton.addEventListener("click", addTask);
 taskInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); addTask(); } });
 byId("refreshButton").addEventListener("click", () => refreshProjects().catch(showError));
 byId("taskSearch").addEventListener("input", renderBoard);
+
+byId("archiveTask").addEventListener("click", () => {
+    const task = boardTasks.find((item) => item.id === openTaskId);
+    if (task && !byId("archiveTask").disabled) return changeTaskArchive(task, true);
+});
+byId("openTaskArchive").addEventListener("click", () => {
+    if (!activeProjectId || busy || archiveDialog.open) return;
+    const view = { projectId: activeProjectId, tasks: [], message: "Загружаем архив…" };
+    archiveView = view;
+    renderTaskArchive(view);
+    archiveDialog.showModal();
+    return loadTaskArchive(view);
+});
+byId("closeTaskArchive").addEventListener("click", () => archiveDialog.close());
+
 for (const column of columns) {
     byId(column).addEventListener("dragover", (event) => event.preventDefault());
     byId(column).addEventListener("drop", (event) => {

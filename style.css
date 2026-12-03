@@ -116,7 +116,7 @@
 }
 .task-buttons button:hover:not(:disabled) { background: var(--accent-soft); }
 
-#taskDialog {
+#taskDialog, #taskArchiveDialog {
     margin: auto;
     width: min(680px, calc(100% - 32px));
     max-height: calc(100dvh - 32px);
@@ -127,11 +127,18 @@
     background: var(--surface-white);
     color: var(--text);
 }
-#taskDialog::backdrop { background: rgb(40 14 23 / 38%); }
+#taskDialog::backdrop, #taskArchiveDialog::backdrop { background: rgb(40 14 23 / 38%); }
 .task-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .task-dialog-header h2 { min-width: 0; margin: 0; font-size: 20px; line-height: 1.4; overflow-wrap: anywhere; }
 #taskDialog button { border: 1px solid var(--rose-border); border-radius: 6px; padding: 9px 12px; background: var(--surface); color: #79525c; cursor: pointer; }
 #closeTaskDialog { flex-shrink: 0; }
+.task-header-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+#taskArchiveStatus { font-size: 13px; overflow-wrap: anywhere; }
+#taskArchiveStatus:empty { display: none; }
+#taskArchiveList { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.archive-task { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 12px; border: 1px solid var(--rose-border); border-radius: 8px; overflow-wrap: anywhere; }
+.archive-task > div { flex: 1 1 160px; min-width: 0; }
+.archive-task-column { color: #79525c; font-size: 12px; margin: 4px 0 0; }
 .task-status, .task-branch, .task-error { margin-bottom: 12px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .task-branch { font-family: ui-monospace, monospace; }
 .task-branch a { color: var(--green); text-decoration: underline; }
@@ -238,9 +245,9 @@
     .project-panel { padding: 18px; }
 }
 @media (max-width: 480px) {
-    #taskDialog { padding: 18px; }
+    #taskDialog, #taskArchiveDialog { padding: 18px; }
     .task-dialog-header { flex-direction: column-reverse; }
-    #closeTaskDialog { align-self: flex-end; }
+    .task-header-actions { align-self: flex-end; }
 }
 
 /* One interview round at a time; the page behind the dialog never scrolls. */
