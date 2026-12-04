@@ -109,3 +109,20 @@ test("draft review is opt-in for existing configurations and validates its type"
     await f.write({ ...defaults, reviewDraft: "true" });
     assert.throws(() => loadConfig({}, f.root), { code: "ai_configuration" });
 });
+
+test("pool config and AI_ENDPOINTS support independent hosts without altering model or generation", async (t) => {
+    const f = await fixture(t);
+    const endpoints = ["http://127.0.0.1:19134/v1/chat/completions", "http://127.0.0.1:19135/v1/chat/completions"];
+    await f.write({ ...defaults, endpoints, healthIntervalMs: 10000, healthTimeoutMs: 1000, attemptTimeoutMs: 90000 });
+    assert.deepEqual(loadConfig({}, f.root).llm.endpoints, endpoints);
+    assert.equal(loadConfig({}, f.root).llm.endpoint, endpoints[0]);
+    assert.equal(loadConfig({}, f.root).llm.model, defaults.model);
+    assert.deepEqual(loadConfig({}, f.root).llm.generation, defaults.generation);
+    const other = ["http://host.docker.internal:19134/v1/chat/completions", "http://host.docker.internal:19135/v1/chat/completions"];
+    assert.deepEqual(loadConfig({ AI_ENDPOINTS: JSON.stringify(other) }, f.root).llm.endpoints, other);
+    for (const value of ["invalid", "{}", "[]", JSON.stringify([endpoints[0], endpoints[0]]), JSON.stringify(["https://user:password@host/v1/chat/completions"]), JSON.stringify([endpoints[0], "http://localhost:1234/wrong"])]) {
+        assert.throws(() => loadConfig({ AI_ENDPOINTS: value }, f.root), { code: "ai_configuration" });
+    }
+    await f.write({ ...defaults, healthIntervalMs: 0 });
+    assert.throws(() => loadConfig({}, f.root), { code: "ai_configuration" });
+});

@@ -28,39 +28,46 @@
 </nav>
 
 <main class="main-wrap">
-    <div class="page-top">
-        <div><span class="eyebrow">TASKFLOW WORKSPACE</span><h1>Канбан-доска</h1></div>
-        <span class="project-chip"><i aria-hidden="true"></i> Задачи вашего проекта</span>
+    <div class="page-top board-heading">
+        <h1>Канбан-доска</h1>
+        <div class="board-project" role="group" aria-label="Текущий проект">
+            <p id="projectInfo">Загружаем проект…</p>
+        </div>
     </div>
-    <section class="board-project" aria-label="Текущий проект">
-        <div><span>Текущий проект</span><p id="projectInfo">Загружаем проект…</p></div>
-        <a href="projects.html">Выбрать или настроить проект →</a>
-    </section>
-    <section class="task-form" aria-label="Новая задача">
+    <div class="board-toolbar">
+        <label class="search-box"><span aria-hidden="true">⌕</span><input id="taskSearch" type="search" aria-label="Поиск по задачам" placeholder="Поиск по задачам"></label>
+        <div class="board-actions">
+            <button id="refreshButton" class="btn light" type="button" aria-label="Обновить доску" title="Обновить доску">↻</button>
+            <button id="openTaskArchive" class="btn light" type="button" disabled>Архив</button>
+            <button id="openSprints" class="btn light" type="button" disabled>Спринты</button>
+            <button id="toggleTaskComposer" class="btn primary" type="button" aria-controls="taskComposer" aria-expanded="false" disabled>Новая задача</button>
+        </div>
+    </div>
+    <section id="taskComposer" class="task-form" aria-label="Новая задача" hidden>
         <div class="quick-form">
-            <span class="plus" aria-hidden="true">＋</span>
-            <input type="text" id="taskInput" aria-label="Исходные требования задачи" maxlength="500" placeholder="Что нужно сделать? Например: добавить поиск привычек">
+            <input type="text" id="taskInput" aria-label="Исходные требования задачи" maxlength="500" placeholder="Что нужно сделать?">
             <button id="addTaskButton" disabled>Подготовить карточку</button>
         </div>
         <div class="task-options">
             <label>Тип задачи
-                <select id="taskTypeSelect" aria-label="Тип задачи">
-                    <option value="feature">Новая функция</option><option value="fix">Исправление</option>
-                    <option value="tests">Тесты</option><option value="docs">Документация</option>
-                </select>
+                <span class="task-select">
+                    <select id="taskTypeSelect" aria-label="Тип задачи">
+                        <option value="feature">Новая функция</option><option value="fix">Исправление</option>
+                        <option value="tests">Тесты</option><option value="docs">Документация</option>
+                    </select>
+                </span>
             </label>
             <label>Исполнитель
-                <select id="assigneeSelect" aria-label="Исполнитель задачи"><option value="">Не назначен</option></select>
+                <span class="task-select">
+                    <select id="assigneeSelect" aria-label="Исполнитель задачи"><option value="">Не назначен</option></select>
+                </span>
             </label>
             <label class="manual-toggle"><input id="skipAi" type="checkbox"> Без ИИ</label>
+            <button id="openDecomposition" class="btn light" type="button" disabled>Разбить на подзадачи</button>
         </div>
     </section>
     <p id="connectionStatus" role="status">Подключаемся к серверу…</p>
     <p id="feedback" role="status" aria-live="polite"></p>
-    <div class="board-toolbar">
-        <label class="search-box"><span aria-hidden="true">⌕</span><span class="visually-hidden">Поиск по задачам</span><input id="taskSearch" type="search" aria-label="Поиск по задачам" placeholder="Поиск задач, описаний и веток"></label>
-        <button id="refreshButton" class="btn light" type="button">↻ Обновить доску</button>
-    </div>
 
     <section class="board">
         <div class="column" data-status="backlog">
@@ -94,10 +101,113 @@
 <dialog id="taskDialog" aria-labelledby="taskDialogTitle">
     <div class="task-dialog-header">
         <h2 id="taskDialogTitle"></h2>
-        <button id="closeTaskDialog" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
+        <div class="task-header-actions">
+            <button id="archiveTask" type="button">В архив</button>
+            <button id="closeTaskDialog" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
+        </div>
     </div>
     <div id="taskDialogContent"></div>
 </dialog>
+<dialog id="taskArchiveDialog" aria-labelledby="taskArchiveTitle">
+    <div class="task-dialog-header">
+        <h2 id="taskArchiveTitle">Архив карточек</h2>
+        <button id="closeTaskArchive" class="btn light" type="button" aria-label="Закрыть архив" autofocus>Закрыть ×</button>
+    </div>
+    <p id="taskArchiveStatus" role="status" aria-live="polite"></p>
+    <ul id="taskArchiveList" aria-label="Архивные карточки"></ul>
+</dialog>
+<dialog id="decompositionDialog" aria-labelledby="decompositionTitle">
+    <div class="task-dialog-header">
+        <h2 id="decompositionTitle">Черновик подзадач</h2>
+        <button id="closeDecomposition" class="btn light" type="button">Закрыть ×</button>
+    </div>
+    <label class="draft-field">Описание большой задачи
+        <textarea id="decompositionSource" maxlength="3000" autofocus></textarea>
+    </label>
+    <button id="generateDecomposition" class="btn primary" type="button">Разбить с ИИ</button>
+    <p id="decompositionStatus" role="status" aria-live="polite"></p>
+    <fieldset id="decompositionEditor" aria-label="Редактирование подзадач">
+        <p id="decompositionNote" hidden>Черновик хранится в этой вкладке.</p>
+        <div id="decompositionList"></div>
+        <div class="sprint-plan-actions">
+            <button id="appendSubtask" class="btn primary" type="button">Добавить подзадачу</button>
+            <button id="planSubtasks" class="btn light" type="button" hidden>План спринта</button>
+        </div>
+    </fieldset>
+</dialog>
+<dialog id="sprintDialog" aria-labelledby="sprintTitle">
+    <div class="task-dialog-header">
+        <h2 id="sprintTitle">Спринты проекта</h2>
+        <button id="closeSprints" class="btn light" type="button" aria-label="Закрыть спринты">Закрыть ×</button>
+    </div>
+    <p id="sprintStatus" role="status" aria-live="polite"></p>
+    <div id="sprintContent" hidden>
+        <label class="draft-field">Спринт
+            <select id="sprintSelect"></select>
+        </label>
+        <form id="sprintForm">
+            <fieldset id="sprintFields">
+                <label class="draft-field">Название
+                    <input id="sprintName" maxlength="120" required>
+                </label>
+                <div class="sprint-dates">
+                    <label class="draft-field">Дата начала
+                        <input id="sprintStart" type="date" required>
+                    </label>
+                    <label class="draft-field">Дата конца
+                        <input id="sprintEnd" type="date" required>
+                    </label>
+                </div>
+                <fieldset class="sprint-card-group">
+                    <legend>Карточки спринта</legend>
+                    <div id="sprintCards"></div>
+                </fieldset>
+                <fieldset class="sprint-card-group">
+                    <legend>Часы и загрузка спринта</legend>
+                    <p id="sprintWorkload" class="sprint-hours-hint"></p>
+                    <div id="sprintAvailability"></div>
+                </fieldset>
+                <fieldset id="sprintAssignment" class="sprint-card-group" hidden>
+                    <legend>Подбор исполнителя</legend>
+                    <label class="draft-field">Карточка
+                        <select id="sprintAssignmentTask"></select>
+                    </label>
+                    <button id="previewSprintAssignment" class="btn light" type="button">Подобрать</button>
+                    <p id="sprintAssignmentStatus" role="status" class="sprint-hours-hint"></p>
+                    <div id="sprintAssignmentResult" hidden>
+                        <label class="draft-field">Исполнитель
+                            <select id="sprintAssignmentEmployee"></select>
+                        </label>
+                        <button id="applySprintAssignment" class="btn primary" type="button">Подтвердить назначение</button>
+                    </div>
+                </fieldset>
+                <button id="planSprintCards" class="btn light" type="button" hidden>Подобрать для нескольких карточек</button>
+                <button class="btn primary" type="submit">Сохранить спринт</button>
+            </fieldset>
+        </form>
+    </div>
+</dialog>
+<dialog id="sprintPlanDialog" aria-labelledby="sprintPlanTitle">
+    <div class="task-dialog-header">
+        <h2 id="sprintPlanTitle">Проверьте план спринта</h2>
+        <button id="closeSprintPlan" class="btn light" type="button">Назад</button>
+    </div>
+    <p id="sprintPlanContext" class="sprint-hours-hint"></p>
+    <label id="sprintPlanPicker" class="draft-field" hidden>Спринт
+        <select id="sprintPlanSprint"></select>
+    </label>
+    <p id="sprintPlanStatus" role="status" aria-live="polite"></p>
+    <fieldset id="sprintPlanRows" aria-label="Карточки и исполнители"></fieldset>
+    <ul id="sprintPlanLoad" aria-label="Плановая нагрузка"></ul>
+    <button id="retrySprintPlan" class="btn light" type="button" hidden>Пересчитать план</button>
+    <button id="confirmSprintPlan" class="btn primary" type="button" disabled>Подтвердить план</button>
+</dialog>
+<script src="/js/employee-options.js"></script>
+<script src="/js/task-work-status.js"></script>
+<script src="/js/decomposition-draft.js"></script>
+<script src="/js/task-decomposition.js"></script>
+<script src="/js/sprint-editor.js"></script>
+<script src="/js/sprint-plan.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
