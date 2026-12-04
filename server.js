@@ -8,7 +8,9 @@ const { createLlm } = require("./lib/llm");
 const { TaskStore } = require("./lib/store");
 const { TaskService } = require("./lib/tasks");
 const { PullRequestService } = require("./lib/pull-requests");
+const { CodeReviewService } = require("./lib/code-review-service");
 const { ProjectService } = require("./lib/projects");
+const { SprintService } = require("./lib/sprints");
 const { AppError, publicError } = require("./lib/errors");
 const { readJson, readRaw } = require("./lib/http-json");
 const { createAuth, sofiaUsername, hashPattern, matchesSofiaPassword } = require("./lib/auth");
@@ -30,6 +32,8 @@ assets.set("/js/task-work-status.js", ["public/js/task-work-status.js", "text/ja
 assets.set("/js/employee-options.js", ["public/js/employee-options.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/decomposition-draft.js", ["public/js/decomposition-draft.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/task-decomposition.js", ["public/js/task-decomposition.js", "text/javascript; charset=utf-8"]);
+assets.set("/js/sprint-plan.js", ["public/js/sprint-plan.js", "text/javascript; charset=utf-8"]);
+assets.set("/js/sprint-editor.js", ["public/js/sprint-editor.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/app.js", ["public/js/app.js", "text/javascript; charset=utf-8"]);
 assets.set("/css/style.css", ["public/css/style.css", "text/css; charset=utf-8"]);
 
@@ -56,34 +60,35 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
         }
     }
     store = store || await new TaskStore(config.dataDir).open();
-    generate = singleGeneration(generate);
+    const closeLlm = generate.close?.bind(generate);
+    generate = singleGeneration(generate, config.llm.endpoints?.length || 1);
+    const loginLimit = createWindowLimit(30, 60_000);
+    const auth = createAuth({ ...config.auth, secure: Boolean(config.sharedOrigin) });
+    let database;
+    let workspace;
+    let primary;
+    let secondary;
+
     function board(id, client, githubConfig) {
         const scopedStore = store.forWorkspace(id);
         const projects = new ProjectService(scopedStore, client);
         const tasks = new TaskService(scopedStore, client, generate, projects);
         const pullRequests = new PullRequestService(tasks, projects);
-        return { store: scopedStore, projects, tasks, pullRequests, githubConfig };
+        const sprints = new SprintService(scopedStore, projects, () => workspace.employees());
+        const codeReview = new CodeReviewService({ tasks, projects, generate, database, workspace, store: scopedStore });
+        return { store: scopedStore, projects, tasks, pullRequests, sprints, codeReview, githubConfig };
     }
-    const primary = board("main", github, config.github);
-    const secondary = privateInstallation ? board("sofia", sofiaGithub || new GitHubClient(privateConfig), privateConfig) : null;
-    const loginLimit = createWindowLimit(30, 60_000);
-    let database;
-    let workspace;
-    const auth = createAuth({ ...config.auth, secure: Boolean(config.sharedOrigin) });
     try {
         database = openDatabase(path.join(config.dataDir, "task-manager.sqlite"));
         workspace = new Workspace(database, store);
-    } catch (error) {
-        database?.close();
-        await store.close();
-        throw error;
-    }
-    try {
+        primary = board("main", github, config.github);
+        secondary = privateInstallation ? board("sofia", sofiaGithub || new GitHubClient(privateConfig), privateConfig) : null;
         await primary.tasks.recover();
         if (secondary) await secondary.tasks.recover();
     } catch (error) {
-        database.close();
+        database?.close();
         await store.close();
+        closeLlm?.();
         throw error;
     }
     const json = (response, status, body) => {
@@ -110,8 +115,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 throw new AppError(403, "origin", "Операция разрешена только со страницы приложения.");
             }
             if (request.method === "POST" && route === "/api/webhooks/github") {
-                const result = workspace.webhook(await readRaw(request), request.headers, config.webhookSecret);
-                json(response, result.duplicate ? 200 : 202, result);
+                const result = workspace.webhook(await readRaw(request), request.headers, config.webhookSecret, privateInstallation);
+                json(response, result.duplicate ? 200 : 202, { ok: true, ...(result.duplicate ? { duplicate: true } : {}) });
+                if (!result.duplicate && result.event) {
+                    const target = result.event.privateWorkspace ? secondary : primary;
+                    target.codeReview.runInBackground(result.event);
+                }
                 return;
             }
             if (request.method === "GET" && route === "/api/health") {
@@ -137,7 +146,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             }
             const username = route.startsWith("/api/") ? auth.require(request) : null;
             const privateBoard = Boolean(secondary && username === sofiaUsername);
-            const { store: scopedStore, tasks, projects, pullRequests, githubConfig } = privateBoard ? secondary : primary;
+            const { store: scopedStore, tasks, projects, pullRequests, sprints, codeReview, githubConfig } = privateBoard ? secondary : primary;
             if (request.method === "GET" && assets.has(route)) {
                 const [file, type] = assets.get(route);
                 const content = await fs.readFile(path.join(config.root, file));
@@ -150,7 +159,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 try { validateGitHub(githubConfig); } catch (error) { configurationError = publicError(error); }
                 json(response, 200, {
                     installationUrl: /^\d+$/.test(githubConfig.installationId) ? `https://github.com/settings/installations/${githubConfig.installationId}` : null,
-                    hasLegacyTasks: scopedStore.list().some((task) => !task.projectId),
+                    hasLegacyTasks: scopedStore.list({ includeArchived: true }).some((task) => !task.projectId),
                     configured: !configurationError,
                     error: configurationError
                 });
@@ -210,7 +219,35 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             if (request.method === "GET" && route === "/api/tasks") {
                 const projectId = url.searchParams.get("projectId");
                 if (!projectId) throw new AppError(400, "project_required", "Выберите проект для просмотра задач.");
-                json(response, 200, { tasks: tasks.list(projectId) });
+                json(response, 200, { tasks: tasks.list(projectId, { archived: url.searchParams.get("archived") === "true" }) });
+                return;
+            }
+            if (request.method === "POST" && ["/api/sprints/plan-preview", "/api/sprints/plan"].includes(route)) {
+                if ((request.headers.origin && request.headers.origin !== origin) ||
+                    ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
+                    throw new AppError(403, "origin", "Операция разрешена только со страницы приложения.");
+                }
+                if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+                    throw new AppError(415, "content_type", "Используйте application/json.");
+                }
+                const body = await readJson(request, 65_536);
+                if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
+                if (route === "/api/sprints/plan-preview") json(response, 200, sprints.previewPlan(body));
+                else {
+                    const { taskIds, created } = await sprints.savePlan(body);
+                    json(response, created ? 201 : 200, { taskIds });
+                }
+                return;
+            }
+            const sprintUpdate = route.match(/^\/api\/sprints\/([a-f\d-]{36})$/i);
+            if (request.method === "GET" && route === "/api/sprints") {
+                json(response, 200, { sprints: sprints.list(url.searchParams.get("projectId")) });
+                return;
+            }
+            if ((request.method === "POST" && route === "/api/sprints") || (request.method === "PATCH" && sprintUpdate)) {
+                if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") throw new AppError(415, "content_type", "Используйте application/json.");
+                const { sprint, created } = await sprints.save(await readJson(request, 65_536), sprintUpdate?.[1]);
+                json(response, created ? 201 : 200, { sprint });
                 return;
             }
             if (request.method === "GET" && route === "/api/projects") {
@@ -231,12 +268,14 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const clarify = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/clarify$/i);
             const retry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/branch\/retry$/i);
             const move = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/column$/i);
+            const archive = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/archive$/i);
             const pullRequestRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/pull-request\/retry$/i);
+            const reviewRetry = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/review\/retry$/i);
             const planningPreview = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/assignment-preview$/i);
             const taskUpdate = route.match(/^\/api\/tasks\/([a-f\d-]{36})$/i);
             const projectMutation = request.method === "POST" && ["/api/projects", "/api/github/repositories/resolve"].includes(route);
             const employeeMutation = (request.method === "POST" && route === "/api/employees") || (request.method === "PATCH" && employee);
-            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || pullRequestRetry || projectMutation)) ||
+            if ((request.method === "POST" && planningPreview) || employeeMutation || (request.method === "POST" && (route === "/api/tasks" || confirm || clarify || retry || move || archive || pullRequestRetry || reviewRetry || projectMutation)) ||
                 (request.method === "PATCH" && (projectUpdate || taskUpdate))) {
                 if ((request.headers.origin && request.headers.origin !== origin) ||
                     ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
@@ -248,12 +287,13 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 const body = await readJson(request, employeeMutation ? 196_608 : 16_384);
                 if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
                 if (planningPreview) {
-                    const task = tasks.find(planningPreview[1]);
+                    const task = tasks.findActive(planningPreview[1]);
                     if (!body.projectId || task.projectId !== body.projectId) throw new AppError(400, "task_project", "Задача не принадлежит выбранному проекту.");
                     const project = projects.find(body.projectId);
                     if (project.archived || (!task.branch && !task.confirmedAt)) throw new AppError(409, "task_planning", "Подбор доступен подтверждённым задачам активного проекта.");
                     if (body.expectedRevision !== (task.editRevision || 0)) throw new AppError(409, "task_changed", "Карточка изменилась. Загрузите свежую версию.");
-                    json(response, 200, assignmentPreview(task, body, workspace.employees(), scopedStore.list()));
+                    const scope = sprints.planningScope(task, body);
+                    json(response, 200, assignmentPreview(task, body, workspace.employees(), scope.tasks, scope));
                     return;
                 }
                 if (employeeMutation) {
@@ -276,18 +316,36 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                         if (typeof body.assigneeId !== "string") throw new AppError(400, "task_assignee", "Укажите исполнителя из списка сотрудников или снимите назначение.");
                         workspace.employee(body.assigneeId);
                     }
-                    task = await tasks.update(taskUpdate[1], body, { validateAssignment: (task) => { if (projects.find(task.projectId).archived) throw new AppError(409, "project_archived", "Проект отключён."); validateRecommended(task, workspace.employees(), scopedStore.list()); } });
-                } else if (clarify) task = await tasks.clarify(clarify[1], body);
+                    const { sprintId, sprintRevision, ...patch } = body;
+                    const sprintContext = { sprintId, sprintRevision };
+                    if ((sprintId !== undefined || sprintRevision !== undefined) && patch.assignmentMode !== "recommended") {
+                        throw new AppError(400, "assignment_mode", "Подбор для спринта требует подтверждения рекомендации.");
+                    }
+                    task = await tasks.update(taskUpdate[1], patch, {
+                        validateAssignment: (candidate, document) => {
+                            if (projects.find(candidate.projectId).archived) {
+                                throw new AppError(409, "project_archived", "Проект отключён.");
+                            }
+                            const scope = sprints.planningScope(candidate, sprintContext, document);
+                            validateRecommended(candidate, workspace.employees(), scope.tasks, scope);
+                        }
+                    });
+                } else if (archive) task = await tasks.setArchived(archive[1], body);
+                else if (clarify) task = await tasks.clarify(clarify[1], body);
                 else if (confirm) task = await tasks.confirm(confirm[1], body);
                 else if (retry) task = await tasks.retry(retry[1]);
                 else if (pullRequestRetry) task = await pullRequests.retry(pullRequestRetry[1]);
+                else if (reviewRetry) {
+                    await codeReview.retryTask(reviewRetry[1]);
+                    task = tasks.find(reviewRetry[1]);
+                }
                 else if (move && body.column === "review") task = await pullRequests.moveToReview(move[1]);
                 else if (move) task = await tasks.move(move[1], body.column);
                 else {
                     if (body.assigneeId != null) workspace.employee(body.assigneeId);
                     task = await tasks.create(body);
                 }
-                const assignmentWarnings = taskUpdate && task.assigneeId ? assignmentPreview(task, {}, workspace.employees(), scopedStore.list()).candidates.find((candidate) => candidate.employeeId === task.assigneeId)?.reasons || [] : [];
+                const assignmentWarnings = taskUpdate && body.sprintId === undefined && task.assigneeId ? assignmentPreview(task, {}, workspace.employees(), scopedStore.list()).candidates.find((candidate) => candidate.employeeId === task.assigneeId)?.reasons || [] : [];
                 json(response, 200, { task, ...(assignmentWarnings.length ? { assignmentWarnings } : {}) });
                 return;
             }
@@ -307,10 +365,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
         }
         const boards = secondary ? [primary, secondary] : [primary];
         await Promise.all(boards.flatMap(({ tasks, projects }) => [tasks.queue, projects.queue]));
+        await Promise.all(boards.map(({ codeReview }) => codeReview.close()));
+        closeLlm?.();
         await store.close();
         database.close();
     };
-    return { server, tasks: primary.tasks, projects: primary.projects, store, close };
+    return { server, tasks: primary.tasks, projects: primary.projects, store, codeReview: primary.codeReview, close };
 }
 
 async function main() {

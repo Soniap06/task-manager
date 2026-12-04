@@ -211,7 +211,7 @@ test("HTTP: signed webhooks are scoped to connected projects, deduplicated and s
     const pr = { ...payload, action: "opened", number: 7, pull_request: { title: "Review <script>", number: 7 } };
     assert.equal((await post(pr, "pull_request", null, "delivery-2")).status, 202);
     const records = await (await fetch(f.origin + "/api/events?projectId=" + f.project.id)).json();
-    assert.equal(records.length, 2);
+    assert.equal(records.length, 3);
     assert.ok(records.some((event) => event.payload_summary.includes("opened")));
     assert.equal((await fetch(f.origin + "/api/events")).status, 400);
     assert.equal(f.github.creates, 0);

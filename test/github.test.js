@@ -127,3 +127,26 @@ test("discovery paginates and write tokens are isolated by repository ID", async
     assert.deepEqual(scopes[1].repository_ids, [101]);
     assert.deepEqual(scopes[2].repository_ids, [202]);
 });
+
+test("review reconciliation paginates and matches the run marker and exact commit", async (t) => {
+    const marker = "<!-- task-manager-review:run-1 -->";
+    const candidate = { id: 21, state: "COMMENTED", commit_id: sha, body: "Результат\n\n" + marker, html_url: "https://github.com/example/test/pull/7#pullrequestreview-21" };
+    const f = await clientFixture(t, (url) => {
+        assert.match(url, /\/pulls\/7\/reviews\?per_page=100&page=/);
+        const first = [
+            { ...candidate, commit_id: "b".repeat(40) },
+            { ...candidate, body: "Другой результат" },
+            { ...candidate, state: "PENDING" }
+        ];
+        return json(new URL(url).searchParams.get("page") === "1"
+            ? Array.from({ length: 100 }, (_, i) => first[i % first.length])
+            : [candidate]);
+    });
+    assert.deepEqual(await f.client.findPullRequestReview(7, sha, marker), {
+        id: candidate.id, url: candidate.html_url, body: candidate.body
+    });
+    const empty = await clientFixture(t, () => json([]));
+    assert.equal(await empty.client.findPullRequestReview(7, sha, marker), null);
+    const broken = await clientFixture(t, () => json({ reviews: [] }));
+    await assert.rejects(broken.client.findPullRequestReview(7, sha, marker), { code: "github_review" });
+});

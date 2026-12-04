@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHmac, randomUUID, scryptSync } = require("node:crypto");
 const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
 const { createApp } = require("../server");
 const { TaskStore } = require("../lib/store");
 const { fixture, githubStub, specification } = require("./helpers");
@@ -10,7 +11,7 @@ const salt = Buffer.alloc(16, 1);
 const password = "test-private-password";
 const passwordHash = `${salt.toString("hex")}:${scryptSync(password, salt, 32).toString("hex")}`;
 
-test("private workspace separates both installations, tasks, events and workload, even after disabling the second login", async (t) => {
+test("private workspace separates GitHub, cards, archives, sprints and events across restarts", async (t) => {
     const f = await fixture(t);
     f.config.auth = { username: "karina", password: "main-test-password", secret: "s".repeat(32), sofiaPasswordHash: passwordHash };
     f.config.github.sofiaInstallationId = "3";
@@ -25,7 +26,8 @@ test("private workspace separates both installations, tasks, events and workload
     });
 
     async function start(store) {
-        const app = await createApp({ config: f.config, store, github: f.github, sofiaGithub, generate: async () => specification });
+        const generate = async (_prompt, context) => context?.codeReview ? { comments: [] } : specification;
+        const app = await createApp({ config: f.config, store, github: f.github, sofiaGithub, generate });
         apps.push(app);
         app.server.listen(0, "127.0.0.1");
         await once(app.server, "listening");
@@ -54,6 +56,12 @@ test("private workspace separates both installations, tasks, events and workload
         return response.json();
     };
     const change = (route, cookie, body, method = "POST") => request(route, { method, cookie, body });
+    const checkedChange = async (route, cookie, body, status) => {
+        const response = await change(route, cookie, body);
+        const result = await response.json();
+        assert.equal(response.status, status, JSON.stringify(result));
+        return result;
+    };
     assert.equal((await get("/api/auth/status", sofia)).privateWorkspace, true);
     assert.equal((await get("/api/profile", sofia)).id, "sofia");
     assert.match((await get("/api/status", sofia)).installationUrl, /\/3$/);
@@ -100,24 +108,70 @@ test("private workspace separates both installations, tasks, events and workload
     assert.equal(await hoursForSofia(karina), 0);
     assert.equal(await hoursForSofia(sofia), 5);
 
+    const sprint = { id: randomUUID(), projectId: project.id, name: "Личный", taskIds: [task.id],
+        startDate: "2026-12-01", endDate: "2026-12-07", availability: { sofia: 8 } };
+    const primarySprint = { ...sprint, projectId: f.project.id, name: "Основной", taskIds: [], availability: { sofia: 20 } };
+    await checkedChange("/api/sprints", karina, primarySprint, 201);
+    assert.equal((await change("/api/sprints", karina, sprint)).status, 404);
+    await checkedChange("/api/sprints", sofia, sprint, 201);
+    const privateSprints = `/api/sprints?projectId=${project.id}`;
+    assert.equal((await request(privateSprints, { cookie: karina })).status, 404);
+    const plan = { projectId: project.id, sprintId: sprint.id, sprintRevision: 0,
+        drafts: [{ title: "Тесты", description: "Проверить пустой список.", estimatedHours: 2 }],
+        choices: { "draft-0": null } };
+    const { version } = await checkedChange("/api/sprints/plan-preview", sofia, plan, 200);
+    const savePlan = { ...plan, version, requestId: randomUUID() };
+    assert.equal((await change("/api/sprints/plan", karina, savePlan)).status, 404);
+    const { taskIds } = await checkedChange("/api/sprints/plan", sofia, savePlan, 201);
+    assert.equal(taskIds.length, 1);
+    assert.deepEqual((await checkedChange("/api/sprints/plan", sofia, savePlan, 200)).taskIds, taskIds);
+
+    const cards = `/api/tasks?projectId=${project.id}`;
+    assert.equal((await get(cards, sofia)).tasks.find(({ id }) => id === taskIds[0]).column, "backlog");
+    const archiveRoute = `/api/tasks/${task.id}/archive`;
+    const archive = { projectId: project.id, archived: true, expectedRevision: 1 };
+    assert.equal((await change(archiveRoute, karina, archive)).status, 404);
+    const archived = (await checkedChange(archiveRoute, sofia, archive, 200)).task;
+    assert.ok(archived.archivedAt);
+    assert.equal(await hoursForSofia(sofia), 0);
+    assert.deepEqual((await get(cards + "&archived=true", sofia)).tasks.map(({ id }) => id), [task.id]);
+    assert.equal((await checkedChange(archiveRoute, sofia, { ...archive, archived: false, expectedRevision: archived.editRevision }, 200)).task.column, "review");
+
+    function webhook(event, payload) {
+        const signature = createHmac("sha256", f.config.webhookSecret).update(JSON.stringify(payload)).digest("hex");
+        return request("/api/webhooks/github", {
+            method: "POST", body: payload, extraHeaders: { "X-GitHub-Event": event, "X-Hub-Signature-256": "sha256=" + signature }
+        });
+    }
+
     const payload = { repository: { id: 303 }, installation: { id: 3 }, ref: "refs/heads/main" };
-    const signature = createHmac("sha256", f.config.webhookSecret).update(JSON.stringify(payload)).digest("hex");
-    assert.equal((await request("/api/webhooks/github", {
-        method: "POST", body: payload, extraHeaders: { "X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + signature }
-    })).status, 202);
+    assert.equal((await webhook("push", { ...payload, installation: { id: 2 } })).status, 404);
+    assert.equal((await webhook("push", { ...payload, installation: null })).status, 404);
+    assert.equal((await webhook("push", payload)).status, 202);
     const eventsPath = `/api/events?projectId=${project.id}`;
     assert.equal((await request(eventsPath, { cookie: karina })).status, 404);
     assert.equal((await get(eventsPath, sofia)).length, 1);
+    const prPayload = { ...payload, action: "opened", pull_request: { number: 1 } };
+    assert.equal((await webhook("pull_request", prPayload)).status, 202);
+    assert.equal((await webhook("pull_request", prPayload)).status, 200);
+    for (let attempt = 0; attempt < 20 && !sofiaGithub.reviews.length; attempt++) await delay(10);
+    assert.equal(sofiaGithub.reviews.length, 1);
+    assert.equal(f.github.reviews.length, 0);
 
     await app.close();
     app = await start(await new TaskStore(f.dir).open());
-    assert.equal((await get(eventsPath, sofia)).length, 1);
+    assert.deepEqual((await get(eventsPath, sofia)).map(({ event_type }) => event_type).sort(), ["code_review", "pull_request", "push"]);
+    assert.deepEqual((await get(privateSprints, sofia)).sprints[0].taskIds, [...taskIds, task.id].sort());
+    assert.equal((await get(cards, sofia)).tasks.find(({ id }) => id === task.id).review.state, "completed");
+    assert.deepEqual((await get(`/api/sprints?projectId=${f.project.id}`, karina)).sprints,
+        [{ ...primarySprint, revision: 0 }]);
     assert.equal(await hoursForSofia(karina), 0);
     await app.close();
     delete f.config.auth.sofiaPasswordHash;
     delete f.config.github.sofiaInstallationId;
     app = await start(await new TaskStore(f.dir).open());
     assert.equal((await request("/api/projects", { cookie: sofia })).status, 401);
+    assert.equal((await webhook("push", payload)).status, 404);
     assert.equal((await request(eventsPath, { cookie: karina })).status, 404);
     assert.deepEqual((await get("/api/projects", karina)).projects.map(({ id }) => id), [f.project.id]);
 });
