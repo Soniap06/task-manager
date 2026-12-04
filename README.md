@@ -65,7 +65,7 @@ npm run llm:check
 
 ## GitHub App
 
-Права: Contents: Read and write, Pull requests: Read and write и Metadata: Read-only. Установка через Only select repositories; приложение работает с одной установкой App и несколькими доступными ей репозиториями. После изменения прав обновите установку App на тестовом репозитории.
+Права: Contents: Read and write, Pull requests: Read and write и Metadata: Read-only. При установке выберите Only select repositories. После изменения прав обновите установку App на тестовом репозитории.
 
 ```bash
 npm run github:check
@@ -74,6 +74,21 @@ npm run github:check
 Проверка читает каталог установки, не создаёт веток и не выводит токены. Для записи используется временный токен конкретного repository ID. PEM, токены, `.env`, `ai.config.json` и `.data` не попадают в Git и не раздаются браузеру.
 
 Webhook `POST /api/webhooks/github` проверяет подпись по `GITHUB_WEBHOOK_SECRET`, repository ID и повтор delivery ID; события `push`, `pull_request` и `pull_request_review` появляются на странице «События». Публичный HTTPS endpoint нужно настроить в GitHub App отдельно; пока это не сделано, реальные доставки не проверены. Для создания веток webhook не требуется.
+
+### Личный вход Софии
+
+1. Владелец GitHub App открывает установку на другие аккаунты. София входит в GitHub как `Soniap06`, устанавливает ту же App через **Only select repositories** и выбирает свой репозиторий. ID установки виден в адресе её страницы настройки установки.
+2. София задаёт отдельный пароль для Task Manager. В терминале macOS или Linux с Node.js можно получить хеш командой ниже. Ввод скрыт, команда печатает только соль и хеш. Значение хеша передаётся администратору сервера по личному каналу.
+3. Администратор добавляет `GITHUB_SOFIA_INSTALLATION_ID` и `SOFIA_PASSWORD_HASH` в существующие серверные файлы окружения и перезапускает сервис. София входит как `Soniap06` и подключает репозиторий на странице «Проекты».
+
+```bash
+bash -c 'read -rs -p "Пароль Task Manager: " tm_password && printf "\n" >&2 && printf "%s" "$tm_password"' |
+node -e 'const {randomBytes,scryptSync}=require("node:crypto"); const password=require("node:fs").readFileSync(0,"utf8"); if(password.length<16){console.error("Минимум 16 символов");process.exit(1)} const salt=randomBytes(16); console.log(salt.toString("hex")+":"+scryptSync(password,salt,32).toString("hex"))'
+```
+
+Проекты этого входа отделены от проектов основного входа. Для общих проектов
+сохраняется существующий командный логин. Справочник команды общий. Доступ к
+данным через файлы VPS и резервные копии остаётся у администратора сервера.
 
 ## Данные и команда
 
