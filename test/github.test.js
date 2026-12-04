@@ -35,7 +35,8 @@ async function clientFixture(t, handler) {
                 tokens++;
                 const body = JSON.parse(options.body);
                 assert.ok(["read", "write"].includes(body.permissions.contents));
-                if (body.permissions.contents === "read") assert.equal(body.repositories, undefined);
+                if (body.permissions.pull_requests) assert.deepEqual(body.repositories, ["test"]);
+                else if (body.permissions.contents === "read") assert.equal(body.repositories, undefined);
                 else if (!body.repository_ids) assert.deepEqual(body.repositories, ["test"]);
                 return json({ token: `test-token-${tokens}`, expires_at: new Date(now + 3_600_000).toISOString() });
             }
@@ -92,6 +93,21 @@ test("network errors do not expose tokens or raw exception text", async (t) => {
     await assert.rejects(f.client.baseSha(), (error) => error.code === "github_unavailable" && !error.message.includes("private-token"));
 });
 
+test("pull requests are found by exact head/base and created with the least required permissions", async (t) => {
+    const f = await clientFixture(t, (url, options) => {
+        if (url.includes("/pulls?")) return json([{ number: 12, state: "open", head: { ref: "feat/card-1" }, base: { ref: "main" }, html_url: "https://github.com/example/test/pull/12" }]);
+        if (url.endsWith("/pulls")) {
+            assert.deepEqual(JSON.parse(options.body), { head: "feat/card-1", base: "main", title: "Задача", body: "Описание" });
+            return json({ number: 13, html_url: "https://github.com/example/test/pull/13" }, 201);
+        }
+        return json({});
+    });
+    assert.deepEqual(await f.client.findOpenPullRequest("feat/card-1", "main"), { number: 12, url: "https://github.com/example/test/pull/12" });
+    assert.deepEqual(await f.client.createPullRequest({ head: "feat/card-1", base: "main", title: "Задача", body: "Описание" }), { number: 13, url: "https://github.com/example/test/pull/13" });
+    const tokenBody = f.requests.filter((item) => item.url.endsWith("/access_tokens")).map((item) => JSON.parse(item.options.body)).at(-1);
+    assert.deepEqual(tokenBody.permissions, { contents: "read", pull_requests: "write" });
+});
+
 test("discovery paginates and write tokens are isolated by repository ID", async (t) => {
     const f = await clientFixture(t, (url, options) => {
         if (url.includes("/installation/repositories")) {
@@ -110,4 +126,27 @@ test("discovery paginates and write tokens are isolated by repository ID", async
     assert.equal(scopes.length, 3);
     assert.deepEqual(scopes[1].repository_ids, [101]);
     assert.deepEqual(scopes[2].repository_ids, [202]);
+});
+
+test("review reconciliation paginates and matches the run marker and exact commit", async (t) => {
+    const marker = "<!-- task-manager-review:run-1 -->";
+    const candidate = { id: 21, state: "COMMENTED", commit_id: sha, body: "Результат\n\n" + marker, html_url: "https://github.com/example/test/pull/7#pullrequestreview-21" };
+    const f = await clientFixture(t, (url) => {
+        assert.match(url, /\/pulls\/7\/reviews\?per_page=100&page=/);
+        const first = [
+            { ...candidate, commit_id: "b".repeat(40) },
+            { ...candidate, body: "Другой результат" },
+            { ...candidate, state: "PENDING" }
+        ];
+        return json(new URL(url).searchParams.get("page") === "1"
+            ? Array.from({ length: 100 }, (_, i) => first[i % first.length])
+            : [candidate]);
+    });
+    assert.deepEqual(await f.client.findPullRequestReview(7, sha, marker), {
+        id: candidate.id, url: candidate.html_url, body: candidate.body
+    });
+    const empty = await clientFixture(t, () => json([]));
+    assert.equal(await empty.client.findPullRequestReview(7, sha, marker), null);
+    const broken = await clientFixture(t, () => json({ reviews: [] }));
+    await assert.rejects(broken.client.findPullRequestReview(7, sha, marker), { code: "github_review" });
 });
