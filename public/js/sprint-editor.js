@@ -372,6 +372,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, o
             if (isCurrent(state)) {
                 picker.disabled = false;
                 fields.disabled = false;
+                renderBacklogAction(state);
             }
         }
     });
