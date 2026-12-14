@@ -251,6 +251,45 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
 });
 
+test("sprint editor enables the Backlog action as soon as a sprint with cards is saved", async () => {
+    let cards = [task({ id: "a" })];
+    let savedSprint;
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url === "/api/sprints" && options.method === "POST") {
+            savedSprint = { ...JSON.parse(options.body), revision: 0 };
+            assert.deepEqual(savedSprint.taskIds, ["a"]);
+            return { sprint: savedSprint };
+        }
+        if (url === `/api/sprints/${savedSprint?.id}/backlog`) {
+            assert.equal(options.method, "POST");
+            assert.deepEqual(JSON.parse(options.body), { projectId: projectA.id, sprintRevision: 0 });
+            cards = [{ ...cards[0], column: "backlog" }];
+            return { moved: 1, taskIds: ["a"] };
+        }
+        return [];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    f.nodes.sprintName.value = "Новый спринт";
+    f.nodes.sprintStart.value = "2026-12-03";
+    f.nodes.sprintEnd.value = "2026-12-09";
+    const checkbox = f.nodes.sprintCards.children[0].children[0];
+    checkbox.checked = true;
+    checkbox.listeners.change();
+    assert.equal(f.nodes.sprintToBacklog.hidden, true);
+
+    await f.nodes.sprintForm.listeners.submit({ preventDefault() {} });
+    assert.equal(f.nodes.sprintStatus.textContent, "Спринт сохранён.");
+    assert.equal(f.nodes.sprintToBacklog.hidden, false);
+    assert.equal(f.nodes.sprintToBacklog.disabled, false);
+
+    await f.nodes.sprintToBacklog.listeners.click();
+    assert.equal(cards[0].column, "backlog");
+    assert.equal(f.nodes.sprintToBacklog.disabled, true);
+});
+
 test("sprint editor sends saved existing cards to Backlog without saving edits to the sprint", async () => {
     const sprint = {
         id: randomUUID(), revision: 3, projectId: projectA.id, name: "Первый спринт",
