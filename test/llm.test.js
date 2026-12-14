@@ -105,6 +105,8 @@ test("generation timeout is distinct from an offline model", async () => {
 
 test("code review reuses the configured LLM transport and validates its diff-bound contract", async () => {
     const linesByFile = new Map([["src/app.js", new Set([12])]]);
+    const task = { title: "Проверить", description: "Описание" };
+    const files = [{ filename: "src/app.js", patch: "@@ -11,2 +11,2 @@\n context\n-old\n+line" }];
     const valid = { comments: [{ path: "src/app.js", line: 12, severity: "bug", problem: "Не обработана ошибка", explanation: "При отказе запрос оставит интерфейс в неопределённом состоянии." }] };
     const generate = createLlm({ endpoint: "https://example.test/chat", model: "local-review", timeoutMs: 3000 }, {
         fetchFn: async (_, options) => {
@@ -114,11 +116,13 @@ test("code review reuses the configured LLM transport and validates its diff-bou
             assert.deepEqual(body.response_format.json_schema.schema.required, ["comments"]);
             assert.equal(body.response_format.json_schema.schema.properties.comments.maxItems, 25);
             assert.equal(body.messages[0].content.includes("недоверенные данные"), true);
-            assert.deepEqual(JSON.parse(body.messages[1].content), { task: { title: "Проверить", description: "Описание" }, files: [{ filename: "src/app.js", patch: "+line" }] });
+            assert.deepEqual(JSON.parse(body.messages[1].content), {
+                task, files: [{ ...files[0], addedLines: [{ line: 12, code: "line" }] }]
+            });
             return reply(valid);
         }
     });
-    assert.deepEqual(await generate("", { codeReview: { task: { title: "Проверить", description: "Описание" }, files: [{ filename: "src/app.js", patch: "+line" }], linesByFile } }), valid);
+    assert.deepEqual(await generate("", { codeReview: { task, files, linesByFile } }), valid);
     const invalid = createLlm({}, { fetchFn: async () => reply({ comments: [{ ...valid.comments[0], line: 13 }] }) });
     await assert.rejects(invalid("", { codeReview: { task: {}, files: [], linesByFile } }), { code: "review_contract" });
 });

@@ -8,6 +8,8 @@ const feedback = byId("feedback");
 const columns = ["backlog", "todo", "progress", "review", "done"];
 const columnNames = { backlog: "Backlog", todo: "To Do", progress: "In Progress", review: "Review", done: "Done" };
 const archiveDialog = byId("taskArchiveDialog");
+const taskActions = byId("taskActions");
+const taskActionsTrigger = byId("taskActionsTrigger");
 const branchPrefixes = { feature: "feat", fix: "fix", tests: "test", docs: "docs" };
 const taskTypeLabels = { feature: "Новая функция", fix: "Исправление", tests: "Тесты", docs: "Документация" };
 const draftPrefix = "task-manager.pending-create.v2:";
@@ -414,11 +416,18 @@ function renderTaskDetails() {
     const task = boardTasks.find((item) => item.id === openTaskId);
     if (!task) { byId("taskDialog").close(); return; }
     const editingConfirmed = confirmedEditorDrafts.has(task.id);
+    const interviewing = Boolean(task.grillingVersion && !task.branch);
+    const assistantAvailable = Boolean(task.projectId && task.branch && task.state === "branch_created");
+    const actionsDisabled = busy || currentProject()?.archived === true;
+    taskActions.hidden = editingConfirmed;
+    if (editingConfirmed) taskActions.open = false;
+    byId("editTask").hidden = interviewing || (!task.branch && !task.confirmedAt) || Boolean(task.legacyUnlinked);
+    byId("taskTests").hidden = byId("taskDocumentation").hidden = !assistantAvailable;
+    byId("editTask").disabled = byId("taskTests").disabled = byId("taskDocumentation").disabled = actionsDisabled;
     byId("archiveTask").disabled = busy || editingConfirmed;
     byId("taskDialogTitle").textContent = task.title;
     const content = byId("taskDialogContent");
     content.replaceChildren();
-    const interviewing = Boolean(task.grillingVersion && !task.branch);
     byId("taskDialog").className = interviewing ? "interview-dialog" : "";
     appendWorkStatus(content, task);
     if (!editingConfirmed && TaskWorkStatuses[task.workStatus]?.comment && task.workStatusComment) {
@@ -524,23 +533,6 @@ function renderTaskDetails() {
         details.appendChild(list);
     }
     content.appendChild(details);
-    if (task.projectId && task.branch && task.state === "branch_created" && !editingConfirmed) {
-        const tests = element("button", "", "Проверка функции");
-        tests.type = "button";
-        tests.disabled = busy || currentProject()?.archived === true;
-        tests.addEventListener("click", () => openTestAssistant(task));
-        content.appendChild(tests);
-    }
-    if ((task.branch || task.confirmedAt) && !task.legacyUnlinked && !editingConfirmed) {
-        const edit = element("button", "", "Редактировать карточку");
-        edit.disabled = busy || currentProject()?.archived === true;
-        edit.addEventListener("click", () => {
-            confirmedEditorDrafts.set(task.id, { title: task.title, description: task.description || "", assigneeId: task.assigneeId || "", workStatus: task.workStatus || "none", workStatusComment: task.workStatusComment || "", estimatedHours: task.estimatedHours ?? null, requiredGroups: task.requiredGroups || [], requiredTechnologies: task.requiredTechnologies || [], expectedRevision: task.editRevision || 0 });
-            taskActionErrors.delete(task.id);
-            renderTaskDetails();
-        });
-        content.appendChild(edit);
-    }
     if (task.confirmedAt && !task.branch) {
         const create = element("button", "", "Создать ветку в GitHub");
         create.type = "button";
@@ -927,6 +919,16 @@ function renderConfirmedEditor(task, container) {
 }
 
 byId("closeTaskDialog").addEventListener("click", () => byId("taskDialog").close());
+byId("taskDialog").addEventListener("click", (event) => {
+    if (taskActions.open && !taskActions.contains(event.target)) taskActions.open = false;
+});
+byId("taskDialog").addEventListener("cancel", (event) => {
+    if (!taskActions.open) return;
+    event.preventDefault();
+    taskActions.open = false;
+    taskActionsTrigger.focus();
+});
+byId("taskDialog").addEventListener("close", () => { taskActions.open = false; });
 const openSprintPlan = setupSprintPlan({
     byId, api, element, currentProject,
     onSaved(projectId, count) {
@@ -952,10 +954,28 @@ taskInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { 
 byId("refreshButton").addEventListener("click", () => refreshProjects().catch(showError));
 byId("taskSearch").addEventListener("input", renderBoard);
 
-byId("archiveTask").addEventListener("click", () => {
-    const task = boardTasks.find((item) => item.id === openTaskId);
-    if (task && !byId("archiveTask").disabled) return changeTaskArchive(task, true);
-});
+for (const [id, run] of [
+    ["editTask", (task) => {
+        confirmedEditorDrafts.set(task.id, { title: task.title, description: task.description || "", assigneeId: task.assigneeId || "",
+            workStatus: task.workStatus || "none", workStatusComment: task.workStatusComment || "", estimatedHours: task.estimatedHours ?? null,
+            requiredGroups: task.requiredGroups || [], requiredTechnologies: task.requiredTechnologies || [], expectedRevision: task.editRevision || 0 });
+        taskActionErrors.delete(task.id);
+        renderTaskDetails();
+        byId("taskDialogTitle").focus();
+    }],
+    ["taskTests", (task) => openTestAssistant(task, "tests")],
+    ["taskDocumentation", (task) => openTestAssistant(task, "documentation")],
+    ["archiveTask", (task) => changeTaskArchive(task, true)]
+]) {
+    const button = byId(id);
+    button.addEventListener("click", () => {
+        const task = boardTasks.find((item) => item.id === openTaskId);
+        if (!task || taskActions.hidden || button.hidden || button.disabled) return;
+        taskActions.open = false;
+        taskActionsTrigger.focus();
+        return run(task);
+    });
+}
 byId("openTaskArchive").addEventListener("click", () => {
     if (!activeProjectId || busy || archiveDialog.open) return;
     const view = { projectId: activeProjectId, tasks: [], message: "Загружаем архив…" };

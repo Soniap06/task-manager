@@ -84,21 +84,63 @@ test("the test assistant restores a proposal and disables discard after an uncer
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    const open = f.nodes.taskDialogContent.children.find((child) => child.textContent === "Проверка функции");
+    const open = f.nodes.taskTests;
     await open.listeners.click();
     await f.nodes.testAssistantForm.listeners.submit({ preventDefault() {} });
-    assert.equal(f.nodes.testAssistantDiff.textContent, saved.diff);
+    assert.equal(f.nodes.testAssistantDiff.children[0].children[1].textContent, "Новый тест");
     f.nodes.closeTestAssistant.listeners.click();
     f.nodes.testAssistantDialog.listeners.close();
 
     await open.listeners.click();
     assert.equal(f.nodes.testAssistantPreview.hidden, false);
-    assert.equal(f.nodes.testAssistantDiff.textContent, saved.diff);
+    assert.equal(f.nodes.testAssistantDiff.children[0].children[1].textContent, "Новый тест");
     assert.equal(f.nodes.testAssistantOutput.textContent, saved.check.output);
     assert.equal(f.nodes.applyTests.disabled, false);
     await f.nodes.applyTests.listeners.click();
     assert.equal(f.nodes.discardTests.disabled, true);
     assert.equal(f.nodes.applyTests.textContent, "Повторить подтверждение");
+});
+
+test("the documentation action sends the two chosen paths and shows the destination", async () => {
+    const saved = {
+        id: "documentation-proposal", head: "a".repeat(40), branch: "feat/example",
+        diff: "--- a/docs/export.md\n+++ b/docs/export.md\n@@ -1 +1,2 @@\n-Старый текст\n+<!-- task-manager:average:start -->\n+## Экспорт CSV\n",
+        source: "src/export.js", file: "docs/export.md", check: { status: "passed", scope: "format", output: "Формат проверен" }
+    };
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/tasks?")) return { tasks: [task()] };
+        if (url.includes("/test-assistant/proposal?")) {
+            assert.equal(new URLSearchParams(url.split("?")[1]).get("mode"), "documentation");
+            return { proposal: null };
+        }
+        if (url.includes("/test-assistant/files?")) return { sources: [saved.source], documents: ["README.md"], complete: true };
+        if (url.endsWith("/test-assistant/preview")) {
+            const body = JSON.parse(options.body);
+            assert.equal(body.mode, "documentation");
+            assert.deepEqual(body.files, [saved.source, saved.file]);
+            return saved;
+        }
+        return [];
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    const open = f.nodes.taskDocumentation;
+    await open.listeners.click();
+    assert.equal(f.nodes.documentationSourceList.children[0].value, saved.source);
+    assert.equal(f.nodes.documentationTargetList.children[0].value, "README.md");
+    assert.equal(f.nodes.generateTests.disabled, true);
+    f.nodes.documentationSource.value = saved.source;
+    f.nodes.documentationTarget.value = saved.file;
+    f.nodes.documentationTarget.listeners.input();
+    await f.nodes.testAssistantForm.listeners.submit({ preventDefault() {} });
+    assert.deepEqual(f.nodes.testAssistantDiff.children.map((line) => line.children.map((part) => part.textContent)), [
+        ["-", "Старый текст"], ["+", "## Экспорт CSV"]
+    ]);
+    assert.equal(f.nodes.testAssistantDiff.children[1].className, "assistant-diff-line assistant-added");
+    assert.equal(f.nodes.testAssistantCheck.textContent, "Формат Markdown проверен");
+    assert.equal(f.nodes.testAssistantForm.hidden, true);
+    assert.equal(f.nodes.testAssistantDestination.textContent, saved.file);
+    assert.equal(f.nodes.applyTests.disabled, false);
 });
 
 test("sprint workload tracks selected unfinished cards and edited hours without saving", async () => {
@@ -788,9 +830,21 @@ test("confirmed task editor saves title, description and a changed assignee", as
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    const edit = f.nodes.taskDialogContent.children.find((node) => node.textContent === "Редактировать карточку");
-    assert.ok(edit);
+    const edit = f.nodes.editTask;
+    assert.equal(f.nodes.taskActions.hidden, false);
+    assert.equal(edit.hidden, false);
+    assert.equal(f.nodes.taskTests.hidden, false);
+    assert.equal(f.nodes.taskDocumentation.hidden, false);
+    f.nodes.taskActions.open = true;
+    let prevented = false;
+    f.nodes.taskDialog.listeners.cancel({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(f.nodes.taskActions.open, false);
+    assert.equal(f.nodes.taskDialog.open, true);
+    f.nodes.taskActions.open = true;
     edit.listeners.click();
+    assert.equal(f.nodes.taskActions.hidden, true);
+    assert.equal(f.nodes.taskActions.open, false);
 
     const details = f.nodes.taskDialogContent.children.find((node) => node.className === "task-details");
     const title = details.children.find((node) => node.tag === "label" && node.textContent === "Название").children[0];
@@ -805,6 +859,7 @@ test("confirmed task editor saves title, description and a changed assignee", as
     const save = details.children.find((node) => node.className === "task-edit-actions").children[0];
     await save.listeners.click();
 
+    assert.equal(f.nodes.taskActions.hidden, false);
     assert.equal(mutation.url, "/api/tasks/task-1");
     assert.deepEqual(mutation.body, { title: "Переименованная задача", description: "Обновлённое описание", assigneeId: "sofia", expectedRevision: 0 });
     assert.equal(f.nodes.taskDialogTitle.textContent, "Переименованная задача");
@@ -932,7 +987,7 @@ test("stale editor preserves typed text until explicitly loading the latest card
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const title = nodes.find((node) => node.tag === "label" && node.textContent === "Название").children[0];
     title.value = "Несохранённый текст Софии";
@@ -943,7 +998,7 @@ test("stale editor preserves typed text until explicitly loading the latest card
     assert.equal(nodes.find((node) => node.textContent === "Сохранить изменения").disabled, true);
     await nodes.find((node) => node.textContent === "Загрузить свежую версию").listeners.click();
     assert.equal(f.nodes.taskDialogTitle.textContent, "Сохранённая правка Карины");
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     assert.equal(descendants(f.nodes.taskDialogContent).find((node) => node.tag === "label" && node.textContent === "Название").children[0].value, "Сохранённая правка Карины");
 });
 
@@ -961,7 +1016,7 @@ test("planning editor previews without mutation and saves only after an explicit
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const hours = nodes.find((node) => node.tag === "label" && node.textContent === "Плановая оценка, ч.").children[0];
     hours.value = "3";
@@ -1001,7 +1056,7 @@ test("planning preview arriving after requirements change cannot populate stale 
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const pending = nodes.find((node) => node.textContent === "Подобрать исполнителя").listeners.click();
     await tick();
@@ -1046,7 +1101,7 @@ test("work mark editor requires a reason, retains failed input and resets commen
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const label = nodes.find((node) => node.tag === "label" && node.textContent === "Комментарий к отметке *");
     const comment = label.children[0];
@@ -1084,7 +1139,7 @@ test("kanban and card details hide an empty work mark but the editor can clear i
     assert.equal(descendants(f.nodes.todo).some((node) => node.className?.includes("task-work-status")), false);
     f.nodes.todo.children[0].children[0].listeners.click();
     assert.equal(descendants(f.nodes.taskDialogContent).some((node) => node.className?.includes("task-work-status")), false);
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     const select = descendants(f.nodes.taskDialogContent).find((node) => node.tag === "label" && node.textContent === "Отметка исполнителя").children[0];
     assert.ok(select.children.some((option) => option.value === "none" && option.textContent === "Не выбрана"));
 });
