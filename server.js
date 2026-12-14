@@ -285,8 +285,13 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const planningPreview = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/assignment-preview$/i);
             const testAction = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/test-assistant\/(preview|decide)$/i);
             const testProposal = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/test-assistant\/proposal$/i);
+            const documentationFiles = route.match(/^\/api\/tasks\/([a-f\d-]{36})\/test-assistant\/files$/i);
+            if (request.method === "GET" && documentationFiles) {
+                json(response, 200, await testAssistant.documentationFiles(documentationFiles[1], url.searchParams.get("projectId")));
+                return;
+            }
             if (request.method === "GET" && testProposal) {
-                json(response, 200, { proposal: await testAssistant.current(testProposal[1], url.searchParams.get("projectId")) });
+                json(response, 200, { proposal: await testAssistant.current(testProposal[1], url.searchParams.get("projectId"), url.searchParams.get("mode") ?? "tests") });
                 return;
             }
             const taskUpdate = route.match(/^\/api\/tasks\/([a-f\d-]{36})$/i);
