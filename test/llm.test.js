@@ -126,3 +126,23 @@ test("code review reuses the configured LLM transport and validates its diff-bou
     const invalid = createLlm({}, { fetchFn: async () => reply({ comments: [{ ...valid.comments[0], line: 13 }] }) });
     await assert.rejects(invalid("", { codeReview: { task: {}, files: [], linesByFile } }), { code: "review_contract" });
 });
+
+test("code review passes measured results alongside the current diff", async () => {
+    const task = { title: "Среднее арифметическое", description: "Пустой массив возвращает 0" };
+    const files = [{ filename: "demo/average.js", patch: "@@ -3 +3 @@\n-return sum / values.length;\n+return sum / (values.length + 1);" }];
+    const controlChecks = [
+        { path: "demo/average.js", function: "average", args: [[2, 4]], actual: 2, expected: 3 },
+        { path: "demo/average.js", function: "average", args: [[]], actual: 0, expected: 0 }
+    ];
+    const generate = createLlm({}, { fetchFn: async (_, { body }) => {
+        const request = JSON.parse(body);
+        assert.deepEqual(JSON.parse(request.messages[1].content), {
+            task,
+            files: [{ ...files[0], addedLines: [{ line: 3, code: "return sum / (values.length + 1);" }] }],
+            controlChecks
+        });
+        return reply({ comments: [] });
+    } });
+
+    await generate("", { codeReview: { task, files, controlChecks } });
+});
