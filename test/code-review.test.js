@@ -4,6 +4,7 @@ const { openDatabase } = require("../lib/database");
 const { TaskService } = require("../lib/tasks");
 const { Workspace } = require("../lib/workspace");
 const { CodeReviewService } = require("../lib/code-review-service");
+const { GitHubClient } = require("../lib/github");
 const { changedLines, selectDiff, validateReview, MAX_DIFF_CHARS } = require("../lib/code-review");
 const { fixture, sha } = require("./helpers");
 
@@ -54,6 +55,30 @@ test("review posts validated inline comments once and stores the result by head 
     const saved = f.tasks.find("task-1").review;
     assert.equal(saved.headSha, sha);
     assert.equal(saved.reviewUrl, first.reviewUrl);
+});
+
+test("review uses the description of a GitHub PR with no linked task", async (t) => {
+    const description = "Функция принимает массив чисел. Для пустого массива результат равен нулю.";
+    let taskContext;
+    const f = await reviewFixture(t, async (_, { codeReview }) => {
+        taskContext = codeReview.task;
+        return { comments: [] };
+    });
+    const forRepository = f.github.forRepository.bind(f.github);
+    f.github.forRepository = (project) => {
+        const client = forRepository(project);
+        const metadata = new GitHubClient(client.config);
+        metadata.api = async () => ({
+            number: 8, state: "open", draft: false, head: { sha, ref: "feat/average" },
+            title: "Среднее арифметическое", body: description
+        });
+        return { ...client, getPullRequest: metadata.getPullRequest.bind(metadata) };
+    };
+
+    const result = await f.service.review(f.project.id, 8, false);
+    assert.equal(result.state, "completed");
+    assert.deepEqual(taskContext, { title: "Среднее арифметическое", description });
+    assert.equal(f.github.reviews[0].commitId, sha);
 });
 
 test("head changes during analysis mark the result stale and publish nothing", async (t) => {
