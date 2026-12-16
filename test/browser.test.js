@@ -962,7 +962,7 @@ test("after a lost clarification response the open dialog resumes the saved roun
     const draft = task({ branch: null, grillingVersion: 1, grillingRounds: 0, draftRevision: 1, state: "clarification_required", questions: ["Какие поля выгружать в CSV?"] });
     const saved = { ...draft, state: "generating", draftRevision: 2, grillingRounds: 1, questions: [],
         clarifications: [{ question: draft.questions[0], answer: answerText, round: 1 }] };
-    const ready = { ...saved, state: "draft_ready", draftRevision: 4, grillingReady: true, description: answerText };
+    const ready = { ...saved, state: "draft_ready", grillingReady: true, description: answerText };
     let submitted = false;
     let readsAfterFailure = 0;
     const f = browser(async (url) => {
@@ -1004,6 +1004,35 @@ test("if the lost clarification was not saved the typed answer remains editable"
     assert.equal(restored.value, "Название и дата");
     assert.equal(restored.disabled, false);
     assert.equal(f.calls.filter((call) => call.url.endsWith("/clarify")).length, 1);
+});
+
+test("checking generation in the open interview shows the new title and description at the same revision", async () => {
+    const generating = task({ branch: null, grillingVersion: 1, grillingRounds: 1, draftRevision: 3,
+        state: "generating", title: "Черновик CSV", description: "Уточнить список полей.", questions: [],
+        clarifications: [{ question: "Какие поля выгружать?", answer: "Название и дата", round: 1 }] });
+    const ready = { ...generating, state: "draft_ready", grillingReady: true,
+        title: "Экспорт привычек в CSV", description: "Поля: название и дата." };
+    let taskFromServer = generating;
+    const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [taskFromServer] } : []);
+    const dialogNodes = () => descendants(f.nodes.taskDialogContent);
+    const field = (name) => dialogNodes().find((node) => node.dataset.editor === name);
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    dialogNodes().find((node) => node.className === "interview-back").listeners.click();
+    assert.equal(field("answers").value, "Название и дата");
+    dialogNodes().find((node) => node.className === "confirm-task").listeners.click();
+
+    taskFromServer = ready;
+    await dialogNodes().find((node) => node.textContent === "Проверить состояние").listeners.click();
+    assert.equal(f.nodes.taskDialogTitle.textContent, "Проверьте информацию о задаче");
+    assert.equal(field("title").value, ready.title);
+    assert.equal(field("description").value, ready.description);
+
+    field("description").value = "Ручная правка пользователя";
+    field("description").listeners.input();
+    dialogNodes().find((node) => node.className === "interview-back").listeners.click();
+    dialogNodes().find((node) => node.className === "confirm-task").listeners.click();
+    assert.equal(field("description").value, "Ручная правка пользователя");
 });
 
 test("interview validates a batch, retains its draft and browses submitted rounds read-only", async () => {

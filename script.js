@@ -605,11 +605,13 @@ function renderInterview(task, container) {
     const asking = !history && task.state === "clarification_required";
     const final = !history && task.grillingReady && task.state === "draft_ready";
     const generating = !history && task.state === "generating";
-    const { saved, persist } = interviewDraft(task);
+    const draft = asking ? interviewDraft(task) : null;
     byId("taskDialogTitle").textContent = final ? "Проверьте информацию о задаче" : `Уточнение задачи · Раунд ${page + 1}`;
     const intro = element("div", "interview-intro");
     if (history || asking) intro.appendChild(element("p", "interview-task", task.title));
-    appendOriginalRequest(intro, task.input, ...(history || asking ? [task.title] : [saved.title, saved.description]));
+    const edited = editorDrafts.get(task.id);
+    const fields = edited?.draftRevision === task.draftRevision ? edited : task;
+    appendOriginalRequest(intro, task.input, ...(history || asking ? [task.title] : [fields.title, fields.description]));
     intro.appendChild(element("p", "interview-hint", history ? "Отправленный раунд · ответы доступны только для просмотра" : final ? "Проверьте название и описание перед созданием ветки." : "Зададим только необходимые уточнения — до 30 вопросов. Если задача ясна, перейдём к проверке карточки."));
     if (!history && current === 0 && !final) intro.appendChild(element("p", "interview-notice", "Проверьте ответы перед отправкой. После отправки раунда изменить их будет нельзя."));
     container.appendChild(intro);
@@ -620,7 +622,7 @@ function renderInterview(task, container) {
     const inputs = [];
     let editorAction;
     if (history || asking) {
-        const questions = history ? (task.clarifications || []).filter((item) => item.round === page + 1) : task.questions.map((question, index) => ({ question, answer: saved.answers[index] || "" }));
+        const questions = history ? (task.clarifications || []).filter((item) => item.round === page + 1) : task.questions.map((question, index) => ({ question, answer: draft.saved.answers[index] || "" }));
         const grid = element("div", "interview-questions");
         questions.forEach((item, index) => {
             const label = element("label", "interview-question");
@@ -634,7 +636,7 @@ function renderInterview(task, container) {
             input.readOnly = history;
             input.disabled = busy;
             input.dataset.editor = "answers";
-            if (!history) input.addEventListener("input", () => { saved.answers[index] = input.value; input.setAttribute("aria-invalid", "false"); persist(); });
+            if (!history) input.addEventListener("input", () => { draft.saved.answers[index] = input.value; input.setAttribute("aria-invalid", "false"); draft.persist(); });
             label.appendChild(input);
             grid.appendChild(label);
             inputs.push(input);
@@ -665,7 +667,7 @@ function renderInterview(task, container) {
                 empty[0].focus();
                 return;
             }
-            return updateTask(task, "clarify", { title: saved.title, description: saved.description, answers: inputs.map((input) => input.value), draftRevision: task.draftRevision });
+            return updateTask(task, "clarify", { title: draft.saved.title, description: draft.saved.description, answers: inputs.map((input) => input.value), draftRevision: task.draftRevision });
         });
         footer.appendChild(next);
     }

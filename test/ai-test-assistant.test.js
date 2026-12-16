@@ -358,6 +358,45 @@ test("documentation follows the chosen source and target paths at the checked co
     assert.equal(writes.length, 1);
 });
 
+test("documentation retries null placeholders once and refuses a repeated invalid proposal", async (t) => {
+    const f = await fixture(t);
+    const task = await f.store.put({ id: randomUUID(), title: "Документировать поиск привычек", projectId: f.project.id,
+        repositoryId: f.project.repositoryId, installationId: f.project.installationId,
+        baseBranch: "main", branch: "docs/habits", state: "branch_created", column: "todo" });
+    const sourceFile = "src/habits.js";
+    const targetFile = "docs/habits.md";
+    const code = "export function findHabit(habits, id) { return habits.find(item => item.id === id) ?? null; }";
+    const forRepository = f.github.forRepository.bind(f.github);
+    f.github.forRepository = (project) => ({
+        ...forRepository(project),
+        async getRef() { return sha; },
+        async readFilesAtCommit(directory) { return directory === "src" ? [code] : ["# Привычки\n"]; },
+        async commitFileOnBranch() { assert.fail("A preview must not write documentation"); }
+    });
+    const bad = { summary: "Ищет привычку.", inputs: "null", result: "NULL", errors: null, example: "" };
+    const good = { summary: "Ищет привычку.", inputs: "Список привычек и идентификатор.", result: "Возвращает найденную привычку или null.", errors: "", example: "" };
+    const contexts = [];
+    let responses = [bad, bad];
+    const assistant = new TestAssistant(f.service, f.projects, async (_, { referenceProposal }) => {
+        contexts.push(referenceProposal);
+        return responses.shift();
+    });
+    const scope = { projectId: f.project.id, mode: "documentation", files: [sourceFile, targetFile] };
+    const preview = () => assistant.preview(task.id, scope);
+    await assert.rejects(preview(), { code: "documentation_placeholder" });
+    assert.equal(await assistant.current(task.id, f.project.id, "documentation"), null);
+    const source = { path: sourceFile, code };
+    assert.deepEqual(contexts, [{ source }, { source, retry: true }]);
+
+    responses = [bad, good];
+    const ready = await preview();
+    assert.equal(ready.check.status, "passed");
+    assert.match(ready.diff, /Список привычек и идентификатор/u);
+    assert.match(ready.diff, /Возвращает найденную привычку или null\./u);
+    assert.doesNotMatch(ready.diff, /\*\*Ошибки\./u);
+    assert.deepEqual(contexts.slice(2), [{ source }, { source, retry: true }]);
+});
+
 test("test runner reports timeout without waiting indefinitely", async () => {
     const result = await runTestProposal(JSON.stringify(passed), 1);
     assert.equal(result.status, "timeout");
