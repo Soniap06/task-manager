@@ -112,6 +112,11 @@ test("code review reuses the configured LLM transport and validates its diff-bou
         fetchFn: async (_, options) => {
             const body = JSON.parse(options.body);
             assert.equal(body.model, "local-review");
+            if (body.response_format.json_schema.name === "code_review_verification") {
+                assert.deepEqual(JSON.parse(body.messages[1].content).candidates, [{ id: 1, ...valid.comments[0] }]);
+                assert.match(body.messages[0].content, /недоверенные данные/u);
+                return reply({ decisions: [{ id: 1, verdict: "confirmed", explanation: "" }] });
+            }
             assert.equal(body.response_format.json_schema.name, "code_review");
             assert.deepEqual(body.response_format.json_schema.schema.required, ["comments"]);
             assert.equal(body.response_format.json_schema.schema.properties.comments.maxItems, 25);
@@ -125,6 +130,42 @@ test("code review reuses the configured LLM transport and validates its diff-bou
     assert.deepEqual(await generate("", { codeReview: { task, files, linesByFile } }), valid);
     const invalid = createLlm({}, { fetchFn: async () => reply({ comments: [{ ...valid.comments[0], line: 13 }] }) });
     await assert.rejects(invalid("", { codeReview: { task: {}, files: [], linesByFile } }), { code: "review_contract" });
+});
+
+test("code review only publishes findings confirmed against the original diff", async () => {
+    const path = "demo/average.js";
+    const task = { title: "Среднее", description: "Массив чисел. Для пустого массива результат 0." };
+    const patch = "@@ -0,0 +1,5 @@\n+function average(values) {\n+    if (values.length === 0) return 0;\n+    const sum = values.reduce((total, value) => total + value, 0);\n+    return sum / (values.length + 1);\n+}";
+    const files = [{ filename: path, patch }];
+    const linesByFile = new Map([[path, new Set([1, 2, 3, 4, 5])]]);
+    const wrong = { path, line: 2, severity: "performance", problem: "Убрать проверку пустого массива", explanation: "Проверка длины выполняется один раз вне цикла, поэтому это не критично." };
+    const impossible = { path, line: 3, severity: "bug", problem: "Отрицательная длина массива", explanation: "При длине -1 функция делит на ноль." };
+    const contradictory = { path, line: 4, severity: "bug", problem: "Деление на неверное количество элементов", explanation: "Фактически 1. Сумма 6 делится на 3 и даёт 2, ожидается 3." };
+    const correct = { ...contradictory, explanation: "average([2,4]) возвращает 2, а должна вернуть 3." };
+    const first = { comments: [wrong, impossible, contradictory] };
+    let calls = 0;
+    let verification = { decisions: [
+        { id: 1, verdict: "rejected", explanation: "Проверка пустого массива выполняет условие задачи." },
+        { id: 2, verdict: "confirmed", explanation: "Замечание о возможной отрицательной длине не подтверждается: длина массива неотрицательна." },
+        { id: 3, verdict: "confirmed", explanation: correct.explanation }
+    ] };
+    const generate = createLlm({}, { fetchFn: async (_, { body }) => {
+        calls++;
+        const request = JSON.parse(body);
+        if (request.response_format.json_schema.name === "code_review") return reply(first);
+        const payload = JSON.parse(request.messages[1].content);
+        assert.deepEqual(payload.task, task);
+        assert.equal(payload.files[0].patch, patch);
+        assert.deepEqual(payload.candidates, [{ id: 1, ...wrong }, { id: 2, ...impossible }, { id: 3, ...contradictory }]);
+        return reply(verification);
+    } });
+    const context = { codeReview: { task, files, linesByFile } };
+    assert.deepEqual(await generate("", context), { comments: [correct] });
+    assert.equal(calls, 2);
+    verification = { decisions: [] };
+    assert.deepEqual(await generate("", context), { comments: [] });
+    verification = { decisions: [{ id: 4, verdict: "confirmed", explanation: "" }] };
+    await assert.rejects(generate("", context), { code: "review_verification" });
 });
 
 test("code review passes measured results alongside the current diff", async () => {
