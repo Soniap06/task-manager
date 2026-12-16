@@ -57,14 +57,14 @@ async function api(url, options = {}) {
     const generating = loadingProposal || (options.method === "POST" &&
         (url === "/api/tasks" || aiPreview || /\/(?:clarify|branch\/retry|review\/retry)$/.test(url)));
     try {
-        response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(generating ? 720_000 : 240_000) });
-    } catch { throw new Error(aiPreview ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."); }
+        response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: options.signal || AbortSignal.timeout(generating ? 720_000 : 240_000) });
+    } catch { throw Object.assign(new Error(aiPreview ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."), { code: "response_unavailable" }); }
     let data;
-    try { data = await response.json(); } catch { throw new Error(aiPreview ? "Сервер вернул непонятный ответ. Попробуйте ещё раз." : "Сервер вернул непонятный ответ. Обновите доску."); }
+    try { data = await response.json(); } catch { throw Object.assign(new Error(aiPreview ? "Сервер вернул непонятный ответ. Попробуйте ещё раз." : "Сервер вернул непонятный ответ. Обновите доску."), { code: "response_unavailable" }); }
     if (response.status === 401) location.assign("/login");
     if (!response.ok) {
         const error = new Error(data.error?.message || `Ошибка HTTP ${response.status}`);
-        error.code = data.error?.code;
+        error.code = data.error?.code || ([502, 503, 504].includes(response.status) ? "response_unavailable" : undefined);
         throw error;
     }
     return data;
@@ -298,6 +298,35 @@ async function changeTaskArchive(task, archived) {
     }
 }
 
+async function recoverClarification(task, answers) {
+    const round = (task.grillingRounds || 0) + 1;
+    const route = `/api/tasks?projectId=${encodeURIComponent(task.projectId)}`;
+    const deadline = Date.now() + 720_000;
+    let accepted = null;
+    let readFailures = 0;
+    while (activeProjectId === task.projectId && Date.now() < deadline) {
+        try {
+            const { tasks } = await api(route, { signal: AbortSignal.timeout(10_000) });
+            const current = tasks.find((item) => item.id === task.id);
+            const submitted = current?.clarifications?.filter((item) => item.round === round) || [];
+            if (submitted.length !== answers.length || !answers.every((answer, index) => submitted[index].answer === answer.trim())) return null;
+            if (current.state !== "generating") return current;
+            if (!accepted) {
+                boardTasks = boardTasks.map((item) => item.id === task.id ? current : item);
+                feedback.textContent = "Ответы сохранены. Готовим следующий шаг…";
+                updateControls();
+            }
+            accepted = current;
+            readFailures = 0;
+        } catch {
+            if (++readFailures === 3) break;
+        }
+        if (openTaskId !== task.id || !byId("taskDialog").open) break;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+    return accepted;
+}
+
 async function updateTask(task, action, body = {}) {
     if (busy) return;
     busy = true;
@@ -308,11 +337,18 @@ async function updateTask(task, action, body = {}) {
     else if (action === "review/retry") feedback.textContent = "Повторно проверяем текущие изменения PR…";
     updateControls();
     try {
-        const { task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) });
+        let result;
+        try {
+            ({ task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) }));
+        } catch (error) {
+            if (action !== "clarify" || error.code !== "response_unavailable") throw error;
+            result = await recoverClarification(task, body.answers);
+            if (!result) throw error;
+        }
         taskActionErrors.delete(task.id);
         if (action === "branch/retry" && !result.branch) editorDrafts.delete(task.id);
         if (activeProjectId === task.projectId) boardTasks = boardTasks.map((item) => item.id === task.id ? result : item);
-        feedback.textContent = result.error?.message || `${task.repository}: задача обновлена.`;
+        feedback.textContent = result.error?.message || (result.state === "generating" ? "Ответы сохранены. Готовим следующий шаг…" : `${task.repository}: задача обновлена.`);
     } catch (error) { taskActionErrors.set(task.id, error.message); showError(error); }
     finally { busy = false; updateControls(); }
 }
@@ -568,6 +604,7 @@ function renderInterview(task, container) {
     const history = page < current;
     const asking = !history && task.state === "clarification_required";
     const final = !history && task.grillingReady && task.state === "draft_ready";
+    const generating = !history && task.state === "generating";
     const { saved, persist } = interviewDraft(task);
     byId("taskDialogTitle").textContent = final ? "Проверьте информацию о задаче" : `Уточнение задачи · Раунд ${page + 1}`;
     const intro = element("div", "interview-intro");
@@ -603,6 +640,10 @@ function renderInterview(task, container) {
             inputs.push(input);
         });
         body.appendChild(grid);
+    } else if (generating) {
+        const progress = element("p", "interview-hint", current ? "Ответы сохранены. ИИ готовит следующий шаг…" : "ИИ готовит черновик…");
+        progress.setAttribute("role", "status");
+        body.appendChild(progress);
     } else {
         editorAction = renderDraftEditor(task, body, false);
     }
@@ -629,6 +670,11 @@ function renderInterview(task, container) {
         footer.appendChild(next);
     }
     if (!asking && !history) {
+        if (generating && !busy) {
+            const refresh = element("button", "interview-retry", "Проверить состояние");
+            refresh.addEventListener("click", () => refreshBoard().catch(showError));
+            footer.appendChild(refresh);
+        }
         if (task.state === "generation_error") {
             const retry = element("button", "interview-retry", "Повторить с ИИ");
             retry.disabled = busy || currentProject()?.archived;

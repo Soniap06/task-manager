@@ -101,6 +101,7 @@ test("a Tests card previews pinned files and applies only confirmed passing test
     const broken = await (await preview()).json();
     assert.equal(broken.check.status, "failed");
     assert.match(broken.check.output, /Неверное ожидание/u);
+    assert.deepEqual(broken.check.failures, [{ name: "Неверное ожидание", values: [2, 4], expected: 2, actual: 3 }]);
     assert.equal((await decide(broken.id, "apply")).status, 409);
 
     response = passed;
@@ -266,12 +267,12 @@ test("documentation follows the chosen source and target paths at the checked co
     const sourceFile = "src/export.js";
     const targetFile = "docs/export.md";
     const task = await f.store.put({
-        id: randomUUID(), title: "Документация экспорта", projectId: f.project.id,
+        id: randomUUID(), title: "Документация average", description: "Опиши функцию среднего.", projectId: f.project.id,
         repositoryId: f.project.repositoryId, installationId: f.project.installationId,
         baseBranch: "main", branch: "docs/export", state: "branch_created", column: "todo"
     });
     const source = 'export function exportCsv(rows) { return rows.join("\\n"); }\n';
-    const existing = "# Экспорт\n\nТекущая инструкция.\n";
+    const existing = "# Экспорт\n\nТекущая инструкция и пример average([2,4]).\n";
     let target = existing;
     let head = sha;
     let message;
@@ -309,9 +310,7 @@ test("documentation follows the chosen source and target paths at the checked co
         }
     });
     const app = await createApp({ config: f.config, store: f.store, github: f.github, generate: async (_, { referenceProposal }) => {
-        assert.deepEqual(referenceProposal.source, { path: sourceFile, code: source });
-        assert.equal(referenceProposal.target.path, targetFile);
-        assert.equal(referenceProposal.target.excerpt, target || "");
+        assert.deepEqual(referenceProposal, { source: { path: sourceFile, code: source } });
         return { summary: "Соединяет строки экспорта.", inputs: "Массив строк.", result: "Текст CSV.", errors: "", example: 'exportCsv(["A", "B"])' };
     } });
     app.server.listen(0, "127.0.0.1");
