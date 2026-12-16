@@ -311,7 +311,7 @@ test("documentation follows the chosen source and target paths at the checked co
     });
     const app = await createApp({ config: f.config, store: f.store, github: f.github, generate: async (_, { referenceProposal }) => {
         assert.deepEqual(referenceProposal, { source: { path: sourceFile, code: source } });
-        return { summary: "Соединяет строки экспорта.", inputs: "Массив строк.", result: "Текст CSV.", errors: "", example: 'exportCsv(["A", "B"])' };
+        return { summary: "Соединяет строки экспорта.", inputs: "Массив строк.", result: "Текст CSV.", errors: "", example: 'import { exportCsv } from "./src/export.js";\nexportCsv(["A", "B"]);' };
     } });
     app.server.listen(0, "127.0.0.1");
     await once(app.server, "listening");
@@ -386,7 +386,7 @@ test("documentation retries null placeholders once and refuses a repeated invali
     await assert.rejects(preview(), { code: "documentation_placeholder" });
     assert.equal(await assistant.current(task.id, f.project.id, "documentation"), null);
     const source = { path: sourceFile, code };
-    assert.deepEqual(contexts, [{ source }, { source, retry: true }]);
+    assert.deepEqual(contexts, [{ source }, { source, retry: "documentation_placeholder" }]);
 
     responses = [bad, good];
     const ready = await preview();
@@ -394,7 +394,58 @@ test("documentation retries null placeholders once and refuses a repeated invali
     assert.match(ready.diff, /Список привычек и идентификатор/u);
     assert.match(ready.diff, /Возвращает найденную привычку или null\./u);
     assert.doesNotMatch(ready.diff, /\*\*Ошибки\./u);
-    assert.deepEqual(contexts.slice(2), [{ source }, { source, retry: true }]);
+    assert.deepEqual(contexts.slice(2), [{ source }, { source, retry: "documentation_placeholder" }]);
+});
+
+test("documentation retries a standalone module example with a missing or incorrect import", async (t) => {
+    const f = await fixture(t);
+    const task = await f.store.put({ id: randomUUID(), title: "Документировать привычки", projectId: f.project.id,
+        repositoryId: f.project.repositoryId, installationId: f.project.installationId,
+        baseBranch: "main", branch: "docs/habits", state: "branch_created", column: "todo" });
+    const sourceFile = "src/habits.js";
+    const code = "class HabitTracker {}\nmodule.exports = { HabitTracker };";
+    const source = { path: sourceFile, code };
+    const forRepository = f.github.forRepository.bind(f.github);
+    f.github.forRepository = (project) => ({
+        ...forRepository(project),
+        async getRef() { return sha; },
+        async readFilesAtCommit(directory) { return directory === "src" ? [code] : [null]; },
+        async commitFileOnBranch() { assert.fail("A preview must not write documentation"); }
+    });
+    const proposal = { summary: "Хранит привычки.", inputs: "", result: "", errors: "", example: "const tracker = new HabitTracker();" };
+    const wrong = { ...proposal, example: 'const { HabitTracker } = require("./src/other.js");\n' + proposal.example };
+    const good = { ...proposal, example: 'const { HabitTracker } = require("./src/habits.js");\n' + proposal.example };
+    const objectAsConstructor = { ...proposal,
+        example: 'const HabitTracker = require("./src/habits.js");\n' + proposal.example };
+    const namespace = { ...proposal,
+        example: 'const api = require("./src/habits.js");\nconst tracker = new api.HabitTracker();' };
+    const contexts = [];
+    let responses = [proposal, wrong];
+    const assistant = new TestAssistant(f.service, f.projects, async (_, { referenceProposal }) => {
+        contexts.push(referenceProposal);
+        return responses.shift();
+    });
+    const scope = { projectId: f.project.id, mode: "documentation", files: [sourceFile, "docs/habits.md"] };
+    const preview = () => assistant.preview(task.id, scope);
+    await assert.rejects(preview(), { code: "documentation_example_import" });
+    assert.equal(await assistant.current(task.id, f.project.id, "documentation"), null);
+    assert.deepEqual(contexts, [{ source }, { source, retry: "documentation_example_import" }]);
+
+    responses = [objectAsConstructor, objectAsConstructor];
+    await assert.rejects(preview(), { code: "documentation_example_import", message: /весь объект module.exports/u });
+    assert.equal(await assistant.current(task.id, f.project.id, "documentation"), null);
+
+    responses = [objectAsConstructor, good];
+    const result = await preview();
+    assert.match(result.diff, /Пример из корня репозитория/u);
+    assert.match(result.diff, /require\("\.\/src\/habits\.js"\)/u);
+    assert.equal(result.check.status, "passed");
+    assert.match(result.check.output, /не запускались/u);
+
+    responses = [namespace];
+    assert.match((await preview()).diff, /new api\.HabitTracker/u);
+    responses = [{ ...proposal, example: 'const Tracker = require("./src/habits.js")["HabitTracker"];\nnew Tracker();' }];
+    assert.match((await preview()).diff, /new Tracker/u);
 });
 
 test("test runner reports timeout without waiting indefinitely", async () => {

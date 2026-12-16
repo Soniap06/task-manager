@@ -47,8 +47,12 @@ test("the final CSV draft retries when it omits the agreed export fields", async
     const correct = "Добавить выгрузку привычек текущего пользователя в CSV UTF-8. Поля: название, дата и статус выполнения. Для пустого списка вывести только заголовки.";
     let calls = 0;
     const generate = createLlm({}, { fetchFn: async (_, { body }) => {
+        const request = JSON.parse(JSON.parse(body).messages.at(-1).content);
+        assert.deepEqual(request.csvRequirements, {
+            fields: ["Название", "дата", "статус выполнения"], encoding: "UTF-8", headersOnlyWhenEmpty: true
+        });
         if (++calls === 2) {
-            const reasons = JSON.parse(JSON.parse(body).messages.at(-1).content).correction.rejected.map(({ reason }) => reason);
+            const reasons = request.correction.rejected.map(({ reason }) => reason);
             assert.ok(reasons.some((reason) => /название, дата, статус выполнения/iu.test(reason)));
         }
         const description = calls === 1 ? "Добавить выгрузку привычек в CSV. Уточнить список полей." : correct;
@@ -57,6 +61,23 @@ test("the final CSV draft retries when it omits the agreed export fields", async
     const context = { grilling: { minimum: 0, maximum: 30, answered: 1, finalize: true }, clarifications };
     assert.equal((await generate(input, context)).description, correct);
     assert.equal(calls, 2);
+});
+
+test("CSV clarification accepts a natural list with an introductory verb and inflected fields", () => {
+    const input = "QA 16.12 — проверка состояния карточки. Добавить выгрузку привычек в CSV и уточнить, какие поля включить.";
+    const clarifications = [{ question: "Какие поля включить в выгрузку?",
+        answer: "Включить название привычки, дату выполнения и статус выполнения. Экспортировать только привычки текущего пользователя. Кодировка UTF-8. Если список пуст, выгружать только строку заголовков." }];
+    const correct = "Добавить выгрузку привычек текущего пользователя в CSV UTF-8. Поля: названия привычек, дата выполнения и статус выполнения. Для пустого списка вывести только заголовки.";
+    assert.deepEqual(descriptionIssues(correct, input, clarifications), []);
+    assert.deepEqual(descriptionIssues(correct.replace("дата выполнения и ", ""), input, clarifications), [
+        { question: "description", reason: "Перечислите согласованные поля CSV в описании. Потеряно: дату выполнения." }
+    ]);
+    assert.deepEqual(descriptionIssues(correct.replace("названия привычек, ", ""), input, clarifications), [
+        { question: "description", reason: "Перечислите согласованные поля CSV в описании. Потеряно: название привычки." }
+    ]);
+    assert.deepEqual(descriptionIssues(correct.replace(" Для пустого списка вывести только заголовки.", ""), input, clarifications), [
+        { question: "description", reason: "Опишите согласованный результат для пустого списка: только заголовки CSV." }
+    ]);
 });
 
 test("semantic rejection preserves original history and does not turn user questions into facts", async () => {

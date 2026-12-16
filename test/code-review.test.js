@@ -5,6 +5,7 @@ const { TaskService } = require("../lib/tasks");
 const { Workspace } = require("../lib/workspace");
 const { CodeReviewService } = require("../lib/code-review-service");
 const { GitHubClient } = require("../lib/github");
+const { createLlm } = require("../lib/llm");
 const { changedLines, selectDiff, validateReview, MAX_DIFF_CHARS } = require("../lib/code-review");
 const { fixture, sha } = require("./helpers");
 
@@ -55,6 +56,20 @@ test("review posts validated inline comments once and stores the result by head 
     const saved = f.tasks.find("task-1").review;
     assert.equal(saved.headSha, sha);
     assert.equal(saved.reviewUrl, first.reviewUrl);
+});
+
+test("a review discarded by evidence verification publishes no inline finding", async (t) => {
+    const candidate = { path: "src/app.js", line: 2, severity: "performance", problem: "Убрать проверку пустого массива", explanation: "Проверка вне цикла, поэтому ускорения не будет." };
+    const responses = [{ comments: [candidate] }, { decisions: [{ id: 1, verdict: "confirmed", explanation: "Замечание о производительности не подтверждается: проверка выполняется один раз." }] }];
+    const model = createLlm({}, { fetchFn: async () => Response.json({ choices: [{ message: { content: JSON.stringify(responses.shift()) } }] }) });
+    const f = await reviewFixture(t, model);
+    const result = await f.service.handleWebhook({ type: "pull_request", action: "synchronize", projectId: f.project.id, number: 7 });
+    assert.equal(result.state, "completed");
+    assert.equal(responses.length, 0);
+    assert.equal(f.github.reviews.length, 1);
+    assert.equal(f.github.reviews[0].commitId, sha);
+    assert.deepEqual(f.github.reviews[0].comments, []);
+    assert.match(result.summary, /не нашла замечаний/u);
 });
 
 test("review uses the description of a GitHub PR with no linked task", async (t) => {
