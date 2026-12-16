@@ -98,7 +98,11 @@ function setupTestAssistant({ byId, api }) {
         const format = result.check.scope === "format";
         check.textContent = format ? "Формат Markdown проверен" : checkLabels[result.check.status];
         check.dataset.state = result.check.status;
-        output.textContent = format ? "Проверена структура файла. Примеры требуют отдельного запуска." : result.check.output || "Команда не вернула текста.";
+        const failures = result.check.failures?.map(({ name, values, expected, actual }) =>
+            `${name}\nВызов average(${JSON.stringify(values)}). Ожидалось ${expected}, получено ${actual}.`
+        ).join("\n\n");
+        output.textContent = format ? "Проверены формат Markdown и границы раздела. Примеры не запускались."
+            : failures || result.check.output || "Команда не вернула текста.";
     }
 
     async function open(task, mode = "tests") {

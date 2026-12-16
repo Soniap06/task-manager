@@ -41,6 +41,7 @@ function browser(handler, draft = null, page = "index", search = "", session = n
         localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
         sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
         setInterval: (callback) => intervals.push(callback),
+        setTimeout: (callback) => setImmediate(callback),
         DecompositionDraft: require("../public/js/decomposition-draft"),
         TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams, location: { search },
         fetch: async (url, options) => {
@@ -99,6 +100,20 @@ test("the test assistant restores a proposal and disables discard after an uncer
     await f.nodes.applyTests.listeners.click();
     assert.equal(f.nodes.discardTests.disabled, true);
     assert.equal(f.nodes.applyTests.textContent, "Повторить подтверждение");
+});
+
+test("the test assistant explains a failed case and keeps branch writes disabled", async () => {
+    const proposal = {
+        id: "test-proposal", head: "a".repeat(40), branch: "feat/example", diff: "+Новый тест",
+        check: { status: "failed", failures: [{ name: "Два числа", values: [2, 4], expected: 2, actual: 3 }] }
+    };
+    const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [task()] }
+        : url.includes("/test-assistant/proposal?") ? { proposal } : []);
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    await f.nodes.taskTests.listeners.click();
+    assert.match(f.nodes.testAssistantOutput.textContent, /Два числа\nВызов average\(\[2,4\]\)\. Ожидалось 2, получено 3\./u);
+    assert.equal(f.nodes.applyTests.disabled, true);
 });
 
 test("the documentation action sends the two chosen paths and shows the destination", async () => {
@@ -940,6 +955,55 @@ test("grilling sends answers to clarify, replaces the current round and keeps co
     nodes = descendants(f.nodes.taskDialogContent);
     assert.equal(nodes.find((node) => node.dataset.editor === "answers").value, "");
     assert.ok(nodes.some((node) => node.textContent === "Следующий вопрос?"));
+});
+
+test("after a lost clarification response the open dialog resumes the saved round without resending answers", async () => {
+    const answerText = "Название, дата и статус выполнения";
+    const draft = task({ branch: null, grillingVersion: 1, grillingRounds: 0, draftRevision: 1, state: "clarification_required", questions: ["Какие поля выгружать в CSV?"] });
+    const saved = { ...draft, state: "generating", draftRevision: 2, grillingRounds: 1, questions: [],
+        clarifications: [{ question: draft.questions[0], answer: answerText, round: 1 }] };
+    const ready = { ...saved, state: "draft_ready", draftRevision: 4, grillingReady: true, description: answerText };
+    let submitted = false;
+    let readsAfterFailure = 0;
+    const f = browser(async (url) => {
+        if (url.endsWith("/clarify")) { submitted = true; throw new Error("Соединение прервано"); }
+        if (!url.startsWith("/api/tasks?")) return [];
+        if (!submitted) return { tasks: [draft] };
+        if (readsAfterFailure++ === 0) return { tasks: [saved] };
+        assert.match(f.nodes.feedback.textContent, /Ответы сохранены/u);
+        return { tasks: [ready] };
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    const nodes = descendants(f.nodes.taskDialogContent);
+    const answer = nodes.find((node) => node.dataset.editor === "answers");
+    answer.value = answerText;
+    answer.listeners.input();
+    await nodes.find((node) => node.className === "confirm-task").listeners.click();
+    assert.equal(readsAfterFailure, 2);
+    assert.equal(f.calls.filter((call) => call.url.endsWith("/clarify")).length, 1);
+    assert.equal(f.nodes.taskDialogTitle.textContent, "Проверьте информацию о задаче");
+    assert.equal(descendants(f.nodes.taskDialogContent).find((node) => node.dataset.editor === "description").value, answerText);
+});
+
+test("if the lost clarification was not saved the typed answer remains editable", async () => {
+    const draft = task({ branch: null, grillingVersion: 1, grillingRounds: 0, draftRevision: 1, state: "clarification_required", questions: ["Какие поля выгружать в CSV?"] });
+    const f = browser(async (url) => {
+        if (url.endsWith("/clarify")) throw new Error("Соединение прервано");
+        return url.startsWith("/api/tasks?") ? { tasks: [draft] } : [];
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    let nodes = descendants(f.nodes.taskDialogContent);
+    const answer = nodes.find((node) => node.dataset.editor === "answers");
+    answer.value = "Название и дата";
+    answer.listeners.input();
+    await nodes.find((node) => node.className === "confirm-task").listeners.click();
+    nodes = descendants(f.nodes.taskDialogContent);
+    const restored = nodes.find((node) => node.dataset.editor === "answers");
+    assert.equal(restored.value, "Название и дата");
+    assert.equal(restored.disabled, false);
+    assert.equal(f.calls.filter((call) => call.url.endsWith("/clarify")).length, 1);
 });
 
 test("interview validates a batch, retains its draft and browses submitted rounds read-only", async () => {

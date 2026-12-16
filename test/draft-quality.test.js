@@ -39,6 +39,26 @@ test("final description is corrected once with feedback and rejects a second uns
     await assert.rejects(reject("Поиск", context), { code: "llm_questions" });
 });
 
+test("the final CSV draft retries when it omits the agreed export fields", async () => {
+    const { createLlm } = require("../lib/llm");
+    const input = "QA — добавить выгрузку привычек в CSV. Уточнить, какие поля включить.";
+    const clarifications = [{ question: "Какие поля из привычек нужно выгружать в CSV?",
+        answer: "Название, дата и статус выполнения. CSV в UTF-8 по привычкам текущего пользователя. При пустом списке — только заголовки." }];
+    const correct = "Добавить выгрузку привычек текущего пользователя в CSV UTF-8. Поля: название, дата и статус выполнения. Для пустого списка вывести только заголовки.";
+    let calls = 0;
+    const generate = createLlm({}, { fetchFn: async (_, { body }) => {
+        if (++calls === 2) {
+            const reasons = JSON.parse(JSON.parse(body).messages.at(-1).content).correction.rejected.map(({ reason }) => reason);
+            assert.ok(reasons.some((reason) => /название, дата, статус выполнения/iu.test(reason)));
+        }
+        const description = calls === 1 ? "Добавить выгрузку привычек в CSV. Уточнить список полей." : correct;
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ title: "Экспорт привычек", description, questions: [] }) } }] }));
+    } });
+    const context = { grilling: { minimum: 0, maximum: 30, answered: 1, finalize: true }, clarifications };
+    assert.equal((await generate(input, context)).description, correct);
+    assert.equal(calls, 2);
+});
+
 test("semantic rejection preserves original history and does not turn user questions into facts", async () => {
     const { createLlm } = require("../lib/llm");
     const history = [{ round: 1, question: "Какой результат для неизвестного идентификатора?", answer: "404" }];
