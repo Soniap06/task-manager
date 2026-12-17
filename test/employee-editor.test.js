@@ -23,9 +23,13 @@ function ui(handler = async () => ({}), { pathname = "/team", auth = {} } = {}) 
     const ids = Object.fromEntries(["content", "pageTitle", "menuToggle", "navMenu", "logoutLink", "loginLink", "projectsLink"].map((id) => [id, new Element("div")]));
     const queries = { ".project-chip": new Element("span"), ".top-user": new Element("span") };
     const calls = [];
+    const navigation = [];
+    const storage = new Map();
+    const window = new Element("window");
     const context = vm.createContext({
         document: { body, getElementById: (id) => ids[id], querySelector: (key) => queries[key], createElement: (tag) => new Element(tag) },
-        location: { pathname, search: "", assign() {} }, URLSearchParams, AbortSignal, URL,
+        location: { pathname, search: "", assign() {}, replace: (target) => navigation.push(target) }, URLSearchParams, AbortSignal, URL,
+        window, localStorage: { setItem: (key, value) => storage.set(key, value) },
         EmployeeOptions: require("../public/js/employee-options"),
         sessionStorage: { getItem() { return ""; } },
         fetch: async (url, options) => {
@@ -34,8 +38,9 @@ function ui(handler = async () => ({}), { pathname = "/team", auth = {} } = {}) 
             return { ok: !result.__status, status: result.__status || 200, json: async () => result };
         }
     });
+    vm.runInContext(fs.readFileSync(require.resolve("../public/js/workspace-session.js"), "utf8"), context);
     vm.runInContext(fs.readFileSync(require.resolve("../public/js/app.js"), "utf8"), context);
-    return { context, body, ids, calls, open(employee, saved = () => {}) {
+    return { context, body, ids, calls, navigation, storage, window, open(employee, saved = () => {}) {
         context.editing = employee;
         context.saved = saved;
         vm.runInContext("employeeEditor(editing, saved, { focus() {} })", context);
@@ -59,6 +64,20 @@ test("workspace menus hide projects for an employee assigned to one board", asyn
         await tick();
         assert.equal(owner.ids.projectsLink.hidden, false, pathname);
         assert.equal(assigned.ids.projectsLink.hidden, true, pathname);
+    }
+});
+
+test("signing out conceals the current page and alerts the other workspace tabs", async () => {
+    for (const pathname of ["/team", "/events", "/profile"]) {
+        const f = ui(async (url) => url === "/api/auth/logout" ? { ok: true } : [], {
+            pathname, auth: { enabled: true, authenticated: true, username: "team" }
+        });
+        await tick();
+        await f.ids.logoutLink.onclick();
+        assert.ok(f.calls.some(({ url, method }) => url === "/api/auth/logout" && method === "POST"));
+        assert.ok(f.storage.get("task-manager.logout.v1"), pathname);
+        assert.equal(f.body.hidden, true, pathname);
+        assert.deepEqual(f.navigation, ["/login"], pathname);
     }
 });
 

@@ -20,15 +20,17 @@ const { workloads, assignmentPreview, validateRecommended } = require("./lib/pla
 const { decompositionInput, validateDecomposition } = require("./lib/decomposition");
 const { TestAssistant } = require("./lib/test-assistant");
 
+const htmlType = "text/html; charset=utf-8";
 const assets = new Map([
-    ["/", ["index.html", "text/html; charset=utf-8"]],
-    ["/index.html", ["index.html", "text/html; charset=utf-8"]],
-    ["/projects.html", ["projects.html", "text/html; charset=utf-8"]],
+    ["/", ["index.html", htmlType]],
+    ["/index.html", ["index.html", htmlType]],
+    ["/projects.html", ["projects.html", htmlType]],
     ["/projects.js", ["projects.js", "text/javascript; charset=utf-8"]],
     ["/script.js", ["script.js", "text/javascript; charset=utf-8"]],
     ["/style.css", ["style.css", "text/css; charset=utf-8"]]
 ]);
-for (const route of ["/team", "/events", "/profile", "/login"]) assets.set(route, ["public/index.html", "text/html; charset=utf-8"]);
+for (const route of ["/team", "/events", "/profile", "/login"]) assets.set(route, ["public/index.html", htmlType]);
+assets.set("/js/workspace-session.js", ["public/js/workspace-session.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/task-work-status.js", ["public/js/task-work-status.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/employee-options.js", ["public/js/employee-options.js", "text/javascript; charset=utf-8"]);
 assets.set("/js/decomposition-draft.js", ["public/js/decomposition-draft.js", "text/javascript; charset=utf-8"]);
@@ -174,12 +176,17 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             }
             const { store: scopedStore, tasks, projects, pullRequests, sprints, codeReview, testAssistant, githubConfig } = privateBoard ? secondary : primary;
             if (request.method === "GET" && assets.has(route)) {
-                if (route === "/projects.html" && auth.teamProjectId(auth.status(request).username)) {
-                    response.writeHead(303, { Location: "/" });
-                    response.end();
-                    return;
-                }
                 const [file, type] = assets.get(route);
+                if (type === htmlType && route !== "/login") {
+                    const status = auth.status(request);
+                    const destination = status.enabled && !status.authenticated ? "/login"
+                        : route === "/projects.html" && auth.teamProjectId(status.username) ? "/" : null;
+                    if (destination) {
+                        response.writeHead(303, { Location: destination });
+                        response.end();
+                        return;
+                    }
+                }
                 const content = await fs.readFile(path.join(config.root, file));
                 response.writeHead(200, { "Content-Type": type });
                 response.end(content);

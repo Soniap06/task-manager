@@ -17,8 +17,8 @@ function node(tag, text, className) {
 
 async function api(url, options = {}) {
     const response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(150_000) });
+    if (response.status === 401) WorkspaceSession.redirectToLogin();
     const result = await response.json();
-    if (response.status === 401 && page !== "login") location.assign("/login");
     if (!response.ok) throw new Error(result.error?.message || "Ошибка API.");
     return result;
 }
@@ -477,15 +477,23 @@ async function login() {
 }
 
 document.getElementById("menuToggle").onclick = () => document.getElementById("navMenu").classList.toggle("open");
-document.getElementById("logoutLink").onclick = async (event) => {
-    event.preventDefault();
-    try { await api("/api/auth/logout", { method: "POST", body: "{}" }); location.assign("/login"); }
+document.getElementById("logoutLink").onclick = async () => {
+    try {
+        await api("/api/auth/logout", { method: "POST", body: "{}" });
+        WorkspaceSession.signedOut();
+    }
     catch (error) { content.append(node("p", error.message)); }
 };
 (async () => {
     pageTitle.textContent = { team: "Сотрудники", events: "События GitHub", profile: "Профиль", login: "Авторизация" }[page] || "Task Manager";
     const status = await api("/api/auth/status");
-    document.getElementById("projectsLink").hidden = Boolean(status.teamProjectId);
+    if (page !== "login" && status.enabled && !status.authenticated) {
+        WorkspaceSession.redirectToLogin();
+        return;
+    }
+    const loginRequired = status.enabled && !status.authenticated;
+    document.getElementById("projectsLink").hidden = Boolean(status.teamProjectId || loginRequired);
+    document.getElementById("menuToggle").hidden = Boolean(loginRequired);
     document.querySelector(".top-user").textContent = status.username || "Локальная команда";
     document.getElementById("logoutLink").hidden = !status.authenticated;
     document.getElementById("loginLink").hidden = status.authenticated;
