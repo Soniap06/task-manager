@@ -52,12 +52,16 @@ async function selectProject(id) {
 
 async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
+    const canManageProjects = status.canManageProjects !== false;
+    byId("projectSettings").hidden = !canManageProjects;
+    byId("connectPanel").hidden = !canManageProjects;
+    if (!canManageProjects) byId("projectIntro").textContent = "Выберите проект общей доски.";
     configured = status.configured;
     projects = data.projects;
     connectionStatus.textContent = configured ? "" : status.error.message;
     if (status.installationUrl) {
         byId("installationLink").href = status.installationUrl;
-        byId("installationLink").hidden = false;
+        byId("installationLink").hidden = !canManageProjects;
     }
     projectSelect.replaceChildren();
     projectSelect.appendChild(element("option", "", "Выберите или подключите проект"));

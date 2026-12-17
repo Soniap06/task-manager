@@ -335,7 +335,7 @@ function employeeEditor(employee, onSave, opener) {
     name.focus();
 }
 
-async function team(privateWorkspace) {
+async function team(ownEmployeeId) {
     const employees = await api("/api/employees");
     const tasks = projectId ? (await api(`/api/tasks?projectId=${encodeURIComponent(projectId)}`)).tasks : [];
     const loadResponse = await api("/api/workloads");
@@ -344,7 +344,7 @@ async function team(privateWorkspace) {
     const add = node("button", "+ Добавить сотрудника", "btn primary");
     add.type = "button";
     toolbar.append(node("p", "Загрузка по доступным проектам, без Done и черновиков", "note"));
-    if (!privateWorkspace) toolbar.append(add);
+    if (!ownEmployeeId) toolbar.append(add);
     const notice = node("p", "", "note");
     notice.setAttribute("role", "status");
     const grid = node("div", undefined, "team");
@@ -378,7 +378,7 @@ async function team(privateWorkspace) {
                 (button || add).focus();
             } });
             edit.dataset.employeeId = employee.id;
-            if (!privateWorkspace || employee.id === "sofia") card.append(edit);
+            if (!ownEmployeeId || employee.id === ownEmployeeId) card.append(edit);
             grid.append(card);
         }
         if (!employees.length) grid.append(node("p", "Сотрудников пока нет. Добавьте первого участника команды.", "panel"));
@@ -473,7 +473,7 @@ document.getElementById("logoutLink").onclick = async (event) => {
     if (page === "login") await login();
     else {
         await selectProject();
-        if (page === "team") await team(status.privateWorkspace);
+        if (page === "team") await team(status.privateWorkspace ? "sofia" : status.teamEmployeeId);
         else if (page === "events") await events();
         else if (page === "profile") await profile();
     }
