@@ -134,8 +134,15 @@ async function prepareAvatar(file) {
     } finally { bitmap.close(); }
 }
 
-async function selectProject() {
+async function selectProject(teamProjectId) {
     const { projects } = await api("/api/projects");
+    const projectChip = document.querySelector(".project-chip");
+    if (teamProjectId) {
+        const fixed = projects.find((project) => project.id === teamProjectId);
+        projectId = fixed && !fixed.archived ? fixed.id : "";
+        projectChip.textContent = fixed?.fullName || "Назначенный проект недоступен";
+        return;
+    }
     const available = projects.filter((project) => !project.archived);
     if (!available.some((project) => project.id === projectId)) projectId = available[0]?.id || "";
     const label = node("label", "Рабочий проект ", "workspace-project");
@@ -154,7 +161,7 @@ async function selectProject() {
         try { sessionStorage.setItem("task-manager.active-project.v1", projectId); } catch { /* Выбор остаётся на странице. */ }
         location.assign(`/${page}?projectId=${encodeURIComponent(projectId)}`);
     };
-    document.querySelector(".project-chip").textContent = available.find((project) => project.id === projectId)?.fullName || "Проект не выбран";
+    projectChip.textContent = available.find((project) => project.id === projectId)?.fullName || "Проект не выбран";
 }
 
 function employeeEditor(employee, onSave, opener) {
@@ -335,7 +342,7 @@ function employeeEditor(employee, onSave, opener) {
     name.focus();
 }
 
-async function team(ownEmployeeId) {
+async function team(ownEmployeeId, teamProjectId) {
     const employees = await api("/api/employees");
     const tasks = projectId ? (await api(`/api/tasks?projectId=${encodeURIComponent(projectId)}`)).tasks : [];
     const loadResponse = await api("/api/workloads");
@@ -343,7 +350,7 @@ async function team(ownEmployeeId) {
     const toolbar = node("div", undefined, "team-toolbar");
     const add = node("button", "+ Добавить сотрудника", "btn primary");
     add.type = "button";
-    toolbar.append(node("p", "Загрузка по доступным проектам, без Done и черновиков", "note"));
+    toolbar.append(node("p", teamProjectId ? "Загрузка по назначенному проекту, без Done и черновиков" : "Загрузка по доступным проектам, без Done и черновиков", "note"));
     if (!ownEmployeeId) toolbar.append(add);
     const notice = node("p", "", "note");
     notice.setAttribute("role", "status");
@@ -420,6 +427,7 @@ async function profile() {
 
 async function login() {
     const status = await api("/api/auth/status");
+    document.querySelector('.nav-menu a[href="/projects.html"]').hidden = Boolean(status.teamProjectId);
     if (!status.enabled) {
         content.append(node("p", "Сейчас включён локальный режим без авторизации. Вход настраивается через .env."), link("Открыть доску", "/"));
         return;
@@ -472,8 +480,8 @@ document.getElementById("logoutLink").onclick = async (event) => {
     document.getElementById("loginLink").hidden = status.authenticated;
     if (page === "login") await login();
     else {
-        await selectProject();
-        if (page === "team") await team(status.privateWorkspace ? "sofia" : status.teamEmployeeId);
+        await selectProject(status.teamProjectId);
+        if (page === "team") await team(status.privateWorkspace ? "sofia" : status.teamEmployeeId, status.teamProjectId);
         else if (page === "events") await events();
         else if (page === "profile") await profile();
     }

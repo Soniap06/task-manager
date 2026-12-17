@@ -145,9 +145,11 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             if (request.method === "GET" && route === "/api/auth/status") {
                 const status = auth.status(request);
                 const teamEmployeeId = auth.teamEmployeeId(status.username);
+                const teamProjectId = auth.teamProjectId(status.username);
                 json(response, 200, { ...status,
                     ...(secondary && status.username === sofiaUsername ? { privateWorkspace: true } : {}),
-                    ...(teamEmployeeId ? { teamEmployeeId } : {})
+                    ...(teamEmployeeId ? { teamEmployeeId } : {}),
+                    ...(teamProjectId ? { teamProjectId } : {})
                 });
                 return;
             }
@@ -166,16 +168,35 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             const username = route.startsWith("/api/") ? auth.require(request) : null;
             const privateBoard = Boolean(secondary && username === sofiaUsername);
             const teamEmployeeId = auth.teamEmployeeId(username);
+            const teamProjectId = auth.teamProjectId(username);
             if (teamEmployeeId && (route.startsWith("/api/github/repositories") || (mutation && /^\/api\/projects(?:\/|$)/.test(route)))) {
                 throw new AppError(403, "project_access", "Настройки подключения проектов доступны владельцу общей доски.");
             }
             const { store: scopedStore, tasks, projects, pullRequests, sprints, codeReview, testAssistant, githubConfig } = privateBoard ? secondary : primary;
             if (request.method === "GET" && assets.has(route)) {
+                if (route === "/projects.html" && auth.teamProjectId(auth.status(request).username)) {
+                    response.writeHead(303, { Location: "/" });
+                    response.end();
+                    return;
+                }
                 const [file, type] = assets.get(route);
                 const content = await fs.readFile(path.join(config.root, file));
                 response.writeHead(200, { "Content-Type": type });
                 response.end(content);
                 return;
+            }
+            function checkProjectAccess(projectId) {
+                if (teamProjectId && projectId !== undefined && projectId !== teamProjectId) {
+                    throw new AppError(403, "project_access", "Для этого аккаунта доступен только назначенный проект.");
+                }
+            }
+            const canReadTask = (task) => !teamProjectId || task.projectId === teamProjectId;
+            if (teamProjectId) {
+                for (const projectId of url.searchParams.getAll("projectId")) checkProjectAccess(projectId);
+                const taskRoute = route.match(/^\/api\/tasks\/([a-f\d-]{36})(?:\/|$)/i);
+                if (taskRoute && !canReadTask(tasks.find(taskRoute[1]))) {
+                    throw new AppError(404, "task_not_found", "Задача не найдена.");
+                }
             }
             if (request.method === "GET" && route === "/api/status") {
                 let configurationError = null;
@@ -183,14 +204,15 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 json(response, 200, {
                     installationUrl: !teamEmployeeId && /^\d+$/.test(githubConfig.installationId) ? `https://github.com/settings/installations/${githubConfig.installationId}` : null,
                     canManageProjects: !teamEmployeeId,
-                    hasLegacyTasks: scopedStore.list({ includeArchived: true }).some((task) => !task.projectId),
+                    ...(teamProjectId ? { teamProjectId } : {}),
+                    hasLegacyTasks: !teamProjectId && scopedStore.list({ includeArchived: true }).some((task) => !task.projectId),
                     configured: !configurationError,
                     error: configurationError
                 });
                 return;
             }
             if (request.method === "GET" && route === "/api/workloads") {
-                json(response, 200, { workloads: workloads(workspace.employees(), scopedStore.list()) });
+                json(response, 200, { workloads: workloads(workspace.employees(), scopedStore.list().filter(canReadTask)) });
                 return;
             }
             if (request.method === "GET" && route === "/api/employees") {
@@ -218,7 +240,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 } else {
                     const employeeId = privateBoard ? "sofia" : teamEmployeeId || username;
                     const selected = employeeId ? workspace.employees().find((item) => item.id === employeeId) : null;
-                    const assigned = selected ? scopedStore.list().filter((task) => task.assigneeId === selected.id && (!projectId || task.projectId === projectId)) : [];
+                    const assigned = selected ? scopedStore.list().filter((task) => canReadTask(task) && task.assigneeId === selected.id && (!projectId || task.projectId === projectId)) : [];
                     json(response, 200, selected ? { ...selected, stats: { in_progress: assigned.filter((task) => task.column === "progress").length, in_review: assigned.filter((task) => task.column === "review").length } } : { username, employee: null });
                 }
                 return;
@@ -226,6 +248,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             if (request.method === "POST" && route === "/api/ai/decompose") {
                 if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") throw new AppError(415, "content_type", "Используйте application/json.");
                 const { projectId, prompt } = decompositionInput(await readJson(request, 32768));
+                checkProjectAccess(projectId);
                 if (projects.find(projectId).archived) throw new AppError(409, "project_archived", "Выберите действующий проект.");
                 const result = validateDecomposition(await generate(prompt, { decomposition: true }), prompt);
                 json(response, 200, result);
@@ -235,9 +258,10 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") throw new AppError(415, "content_type", "Используйте application/json.");
                 const body = await readJson(request, 16_384);
                 if (typeof body?.prompt !== "string" || body.prompt.trim().length < 5 || body.prompt.length > 500) throw new AppError(400, "prompt", "Опишите задачу: от 5 до 500 символов.");
-                if (body.projectId) projects.find(body.projectId);
+                checkProjectAccess(body.projectId);
+                const projectId = body.projectId || teamProjectId;
                 const { validateDraft } = require("./lib/task-draft");
-                const spec = validateDraft(await generate(body.prompt, { repository: body.projectId ? projects.find(body.projectId).fullName : null }));
+                const spec = validateDraft(await generate(body.prompt, { repository: projectId ? projects.find(projectId).fullName : null }));
                 json(response, 200, spec);
                 return;
             }
@@ -257,6 +281,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 }
                 const body = await readJson(request, 65_536);
                 if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
+                checkProjectAccess(body.projectId);
                 if (route === "/api/sprints/plan-preview") json(response, 200, sprints.previewPlan(body));
                 else {
                     const { taskIds, created } = await sprints.savePlan(body);
@@ -273,6 +298,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             if ((request.method === "POST" && (route === "/api/sprints" || sprintBacklog)) || (request.method === "PATCH" && sprintUpdate)) {
                 if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") throw new AppError(415, "content_type", "Используйте application/json.");
                 const body = await readJson(request, 65_536);
+                checkProjectAccess(body?.projectId);
                 if (sprintBacklog) {
                     if (typeof body?.projectId !== "string" || !body.projectId) throw new AppError(400, "project_required", "Выберите проект.");
                     const result = await tasks.serial(() => sprints.moveToBacklog(body.projectId, sprintBacklog[1], body.sprintRevision));
@@ -284,7 +310,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 return;
             }
             if (request.method === "GET" && route === "/api/projects") {
-                json(response, 200, { projects: projects.list() });
+                json(response, 200, { projects: projects.list().filter((project) => !teamProjectId || project.id === teamProjectId) });
                 return;
             }
             if (request.method === "GET" && route === "/api/github/repositories") {
@@ -330,6 +356,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 }
                 const body = await readJson(request, employeeMutation ? 196_608 : 16_384);
                 if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "body", "Ожидался JSON-объект.");
+                checkProjectAccess(body.projectId);
                 if (testAction) {
                     const [, taskId, operation] = testAction;
                     const result = operation.toLowerCase() === "preview" ? await testAssistant.preview(taskId, body) : await testAssistant.decide(taskId, body);
