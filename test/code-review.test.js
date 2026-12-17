@@ -7,6 +7,7 @@ const { CodeReviewService } = require("../lib/code-review-service");
 const { GitHubClient } = require("../lib/github");
 const { createLlm } = require("../lib/llm");
 const { changedLines, selectDiff, validateReview, MAX_DIFF_CHARS } = require("../lib/code-review");
+const { reviewControlChecks } = require("../lib/review-control-checks");
 const { fixture, sha } = require("./helpers");
 
 test("diff parser exposes only added lines and rejects comments outside them", () => {
@@ -70,6 +71,88 @@ test("a review discarded by evidence verification publishes no inline finding", 
     assert.equal(f.github.reviews[0].commitId, sha);
     assert.deepEqual(f.github.reviews[0].comments, []);
     assert.match(result.summary, /не нашла замечаний/u);
+});
+
+function averageSource(denominator) {
+    return [
+        "function average(values) {",
+        "    if (values.length === 0) return 0;",
+        "    const sum = values.reduce((total, value) => total + value, 0);",
+        `    return sum / ${denominator};`,
+        "}",
+        "",
+        "module.exports = { average };"
+    ].join("\n");
+}
+
+function averageDiff(source) {
+    return [{ filename: "average.js", patch: ["@@ -0,0 +1,7 @@", ...source.split("\n").map((line) => "+" + line)].join("\n") }];
+}
+
+test("team-demo publishes the checked result instead of a wrong model calculation on each PR head", async (t) => {
+    const invalid = "b".repeat(40);
+    const corrected = "c".repeat(40);
+    const sources = new Map([
+        [invalid, averageSource("(values.length + 1)")],
+        [corrected, averageSource("values.length")]
+    ]);
+    const requestChecks = [];
+    const candidate = {
+        path: "average.js", line: 4, severity: "bug", problem: "Среднее вычислено неверно",
+        explanation: "Для average([2,4]) получается 1 вместо 3."
+    };
+    const model = createLlm({}, { fetchFn: async (_, { body }) => {
+        const request = JSON.parse(JSON.parse(body).messages[1].content);
+        requestChecks.push(request.controlChecks[0]);
+        const result = request.candidates
+            ? { decisions: [{ id: 1, verdict: "confirmed", explanation: candidate.explanation }] }
+            : { comments: [candidate] };
+        return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
+    } });
+    const f = await reviewFixture(t, model);
+    const forRepository = f.github.forRepository.bind(f.github);
+    const readHeads = [];
+    f.github.forRepository = (project) => {
+        const repository = forRepository(project);
+        return {
+            ...repository,
+            config: { ...repository.config, owner: "karinalien", repo: "team-demo" },
+            listPullRequestFiles: async () => averageDiff(sources.get(f.github.headSha)),
+            async readFilesAtCommit(directory, names, head) {
+                assert.equal(directory, "");
+                assert.deepEqual(names, ["average.js"]);
+                readHeads.push(head);
+                return [sources.get(head)];
+            }
+        };
+    };
+
+    f.github.headSha = invalid;
+    assert.equal((await f.service.handleWebhook({ type: "pull_request", action: "opened", projectId: f.project.id, number: 7 })).state, "completed");
+    const first = f.github.reviews[0];
+    assert.equal(first.commitId, invalid);
+    assert.equal(first.comments.length, 1);
+    assert.equal(first.comments[0].line, 4);
+    assert.match(first.comments[0].body, /average\(\[2,4\]\) фактически получается 2, а ожидаемый результат — 3/u);
+    assert.doesNotMatch(first.comments[0].body, /получается 1/u);
+
+    f.github.headSha = corrected;
+    assert.equal((await f.service.handleWebhook({ type: "pull_request", action: "synchronize", projectId: f.project.id, number: 7 })).state, "completed");
+    assert.equal(f.github.reviews[1].commitId, corrected);
+    assert.deepEqual(f.github.reviews[1].comments, []);
+    assert.deepEqual(readHeads, [invalid, corrected]);
+    assert.deepEqual(requestChecks.map(({ actual, expected }) => [actual, expected]), [[2, 3], [2, 3], [3, 3], [3, 3]]);
+});
+
+test("control checks skip an unknown source shape or a return line missing from the diff", async () => {
+    const source = averageSource("(values.length + 1)");
+    const github = {
+        config: { owner: "karinalien", repo: "team-demo" },
+        readFilesAtCommit: async () => [source + "\nthrow new Error('Unrecognized code');"]
+    };
+    assert.deepEqual(await reviewControlChecks(github, averageDiff(source), sha), []);
+    github.readFilesAtCommit = async () => [source];
+    assert.deepEqual(await reviewControlChecks(github, averageDiff(averageSource("values.length")), sha), []);
 });
 
 test("review uses the description of a GitHub PR with no linked task", async (t) => {
