@@ -61,11 +61,17 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             throw new AppError(500, "sofia_configuration", "Для Софии нужен пароль, отличный от основного.");
         }
     }
+    const auth = createAuth({ ...config.auth, secure: Boolean(config.sharedOrigin) });
+    const teamAccounts = config.auth?.teamAccounts ?? [];
+    for (const account of teamAccounts) {
+        if (await matchesSofiaPassword(config.auth.password, account.passwordHash)) {
+            throw new AppError(500, "team_accounts", "Для сотрудника нужен пароль, отличный от основного.");
+        }
+    }
     store = store || await new TaskStore(config.dataDir).open();
     const closeLlm = generate.close?.bind(generate);
     generate = singleGeneration(generate, config.llm.endpoints?.length || 1);
     const loginLimit = createWindowLimit(30, 60_000);
-    const auth = createAuth({ ...config.auth, secure: Boolean(config.sharedOrigin) });
     let database;
     let workspace;
     let primary;
@@ -84,6 +90,12 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
     try {
         database = openDatabase(path.join(config.dataDir, "task-manager.sqlite"));
         workspace = new Workspace(database, store);
+        if (teamAccounts.length) {
+            const employeeIds = new Set(workspace.employees().map((employee) => employee.id));
+            if (teamAccounts.some((account) => !employeeIds.has(account.employeeId))) {
+                throw new AppError(500, "team_accounts", "В TEAM_ACCOUNTS укажите ID существующего сотрудника.");
+            }
+        }
         primary = board("main", github, config.github);
         secondary = privateInstallation ? board("sofia", sofiaGithub || new GitHubClient(privateConfig), privateConfig) : null;
         await primary.tasks.recover();
@@ -132,7 +144,11 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             }
             if (request.method === "GET" && route === "/api/auth/status") {
                 const status = auth.status(request);
-                json(response, 200, { ...status, ...(secondary && status.username === sofiaUsername ? { privateWorkspace: true } : {}) });
+                const teamEmployeeId = auth.teamEmployeeId(status.username);
+                json(response, 200, { ...status,
+                    ...(secondary && status.username === sofiaUsername ? { privateWorkspace: true } : {}),
+                    ...(teamEmployeeId ? { teamEmployeeId } : {})
+                });
                 return;
             }
             if (request.method === "POST" && ["/api/auth/login", "/api/auth/logout"].includes(route)) {
@@ -149,6 +165,10 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
             }
             const username = route.startsWith("/api/") ? auth.require(request) : null;
             const privateBoard = Boolean(secondary && username === sofiaUsername);
+            const teamEmployeeId = auth.teamEmployeeId(username);
+            if (teamEmployeeId && (route.startsWith("/api/github/repositories") || (mutation && /^\/api\/projects(?:\/|$)/.test(route)))) {
+                throw new AppError(403, "project_access", "Настройки подключения проектов доступны владельцу общей доски.");
+            }
             const { store: scopedStore, tasks, projects, pullRequests, sprints, codeReview, testAssistant, githubConfig } = privateBoard ? secondary : primary;
             if (request.method === "GET" && assets.has(route)) {
                 const [file, type] = assets.get(route);
@@ -161,7 +181,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 let configurationError = null;
                 try { validateGitHub(githubConfig); } catch (error) { configurationError = publicError(error); }
                 json(response, 200, {
-                    installationUrl: /^\d+$/.test(githubConfig.installationId) ? `https://github.com/settings/installations/${githubConfig.installationId}` : null,
+                    installationUrl: !teamEmployeeId && /^\d+$/.test(githubConfig.installationId) ? `https://github.com/settings/installations/${githubConfig.installationId}` : null,
+                    canManageProjects: !teamEmployeeId,
                     hasLegacyTasks: scopedStore.list({ includeArchived: true }).some((task) => !task.projectId),
                     configured: !configurationError,
                     error: configurationError
@@ -195,7 +216,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                     if (!projectId) throw new AppError(400, "project_required", "Выберите проект для просмотра событий.");
                     json(response, 200, workspace.events(projectId));
                 } else {
-                    const selected = username ? workspace.employees().find((item) => item.id === (privateBoard ? "sofia" : username)) : null;
+                    const employeeId = privateBoard ? "sofia" : teamEmployeeId || username;
+                    const selected = employeeId ? workspace.employees().find((item) => item.id === employeeId) : null;
                     const assigned = selected ? scopedStore.list().filter((task) => task.assigneeId === selected.id && (!projectId || task.projectId === projectId)) : [];
                     json(response, 200, selected ? { ...selected, stats: { in_progress: assigned.filter((task) => task.column === "progress").length, in_review: assigned.filter((task) => task.column === "review").length } } : { username, employee: null });
                 }
@@ -325,7 +347,8 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                     return;
                 }
                 if (employeeMutation) {
-                    if (privateBoard && employee?.[1] !== "sofia") {
+                    const ownEmployeeId = privateBoard ? "sofia" : teamEmployeeId;
+                    if (ownEmployeeId && employee?.[1] !== ownEmployeeId) {
                         throw new AppError(403, "employee_access", "Из личного аккаунта можно редактировать только свой профиль.");
                     }
                     if (request.method === "POST") json(response, 201, { employee: workspace.createEmployee(body) });

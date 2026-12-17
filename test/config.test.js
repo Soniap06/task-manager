@@ -68,6 +68,19 @@ test("DuckDNS requires an exact HTTPS origin and authentication", () => {
     }
 });
 
+test("team accounts are read from JSON and cannot reuse the primary or private login", () => {
+    const { createAuth } = require("../lib/auth");
+    const env = { DEMO_USERNAME: "team", DEMO_PASSWORD: "test-password", SESSION_SECRET: "x".repeat(40) };
+    const account = { username: "developer", employeeId: "karina", passwordHash: "a".repeat(32) + ":" + "b".repeat(64) };
+    assert.deepEqual(loadConfig({ ...env, TEAM_ACCOUNTS: JSON.stringify([account]) }).auth.teamAccounts, [account]);
+    assert.throws(() => loadConfig({ ...env, TEAM_ACCOUNTS: "[" }), { code: "team_accounts" });
+    const { auth } = loadConfig(env);
+    for (const teamAccounts of [[{ ...account, username: "TEAM" }], [{ ...account, username: "Soniap06" }],
+        [account, { ...account, username: "DEVELOPER" }], [{ ...account, passwordHash: "invalid" }]]) {
+        assert.throws(() => createAuth({ ...auth, teamAccounts }), { code: "team_accounts" });
+    }
+});
+
 test("fresh setup creates both configs and preserves personal settings on repeat", async (t) => {
     const f = await fixture(t);
     await fs.mkdir(path.join(f.root, "scripts"));

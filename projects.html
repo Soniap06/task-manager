@@ -32,7 +32,7 @@
         <div><span class="eyebrow">TASKFLOW WORKSPACE</span><h1>Проекты</h1></div>
         <span class="project-chip"><i aria-hidden="true"></i> Подключения GitHub</span>
     </div>
-    <p class="page-intro">Подключите репозиторий и выберите проект, с которым будете работать на доске.</p>
+    <p class="page-intro" id="projectIntro">Подключите репозиторий и выберите проект, с которым будете работать на доске.</p>
     <p id="connectionStatus" role="status">Подключаемся к серверу…</p>
     <p id="feedback" role="status" aria-live="polite"></p>
     <div class="projects-layout">
@@ -41,10 +41,12 @@
         <label for="projectSelect">Проект и репозиторий</label>
         <select id="projectSelect"><option value="">Подключите проект</option></select>
         <p id="projectInfo"></p>
-        <label for="projectBaseInput">Базовая ветка для новых задач</label>
-        <input id="projectBaseInput" maxlength="200" placeholder="Базовая ветка">
-        <button id="saveBaseButton" type="button" disabled>Сохранить базу</button>
-        <button id="archiveProjectButton" type="button" disabled>Отключить проект</button>
+        <div id="projectSettings">
+            <label for="projectBaseInput">Базовая ветка для новых задач</label>
+            <input id="projectBaseInput" maxlength="200" placeholder="Базовая ветка">
+            <button id="saveBaseButton" type="button" disabled>Сохранить базу</button>
+            <button id="archiveProjectButton" type="button" disabled>Отключить проект</button>
+        </div>
         <a class="board-link btn primary" id="openBoardLink" href="index.html">Открыть доску задач →</a>
     </section>
     <details class="project-panel connect-panel" id="connectPanel" open>
