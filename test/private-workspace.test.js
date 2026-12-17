@@ -5,7 +5,7 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createApp } = require("../server");
 const { TaskStore } = require("../lib/store");
-const { fixture, githubStub, specification } = require("./helpers");
+const { fixture, githubStub, specification, createConfirmed } = require("./helpers");
 
 const salt = Buffer.alloc(16, 1);
 const password = "test-private-password";
@@ -201,6 +201,71 @@ test("private workspace separates GitHub, cards, archives, sprints and events ac
     assert.equal((await webhook("push", payload)).status, 404);
     assert.equal((await request(eventsPath, { cookie: karina })).status, 404);
     assert.deepEqual((await get("/api/projects", karina)).projects.map(({ id }) => id), [f.project.id]);
+});
+
+test("employee with a fixed project can only access that project's board and cards", async (t) => {
+    const f = await fixture(t);
+    const other = await f.projects.connect({ repositoryId: 202 });
+    const otherCard = await createConfirmed(f.service, {
+        requestId: randomUUID(), projectId: other.id, title: "Задача другого проекта", useAi: false, assigneeId: "karina"
+    });
+    await f.service.update(otherCard.id, { estimatedHours: 8, expectedRevision: 0 });
+    await f.service.move(otherCard.id, "progress");
+    f.config.auth = {
+        username: "team", password: "owner-test-password", secret: "s".repeat(32),
+        teamAccounts: [{ username: "developer", employeeId: "karina", passwordHash: teamPasswordHash, projectId: f.project.id }]
+    };
+    const app = await createApp({ config: f.config, store: f.store, github: f.github });
+    t.after(() => app.close());
+    app.server.listen(0, "127.0.0.1");
+    await once(app.server, "listening");
+    const origin = `http://127.0.0.1:${app.server.address().port}`;
+    const request = (route, cookie, body, method = body === undefined ? "GET" : "POST") => fetch(origin + route, {
+        method, redirect: "manual", headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    async function login(username, password) {
+        const response = await request("/api/auth/login", "", { username, password });
+        assert.equal(response.status, 200);
+        return response.headers.get("set-cookie").split(";")[0];
+    }
+    const cookie = await login("developer", teamPassword);
+    const admin = await login("team", f.config.auth.password);
+    const json = async (route, auth = cookie) => {
+        const response = await request(route, auth);
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const projectsPage = await request("/projects.html", cookie);
+    assert.equal(projectsPage.status, 303);
+    assert.equal(projectsPage.headers.get("location"), "/");
+    assert.equal((await request("/projects.html", admin)).status, 200);
+    assert.equal((await json("/api/status")).teamProjectId, f.project.id);
+    assert.deepEqual((await json("/api/projects")).projects.map(({ id }) => id), [f.project.id]);
+    assert.deepEqual(new Set((await json("/api/projects", admin)).projects.map(({ id }) => id)), new Set([f.project.id, other.id]));
+    assert.equal((await json("/api/profile")).stats.in_progress, 0);
+    assert.equal((await json("/api/workloads")).workloads.find(({ employeeId }) => employeeId === "karina").assignedHours, 0);
+
+    for (const route of ["/api/tasks", "/api/sprints", "/api/events", "/api/profile"]) {
+        assert.equal((await request(`${route}?projectId=${other.id}`, cookie)).status, 403, route);
+    }
+    assert.equal((await request("/api/tasks?projectId=legacy", cookie)).status, 403);
+    for (const route of ["/api/tasks", "/api/sprints", "/api/sprints/plan-preview", "/api/sprints/plan", "/api/ai/generate-task"]) {
+        assert.equal((await request(route, cookie, { projectId: other.id, prompt: "Описание задачи" })).status, 403, route);
+    }
+    assert.equal((await request(`/api/tasks/${otherCard.id}/column`, cookie, { column: "done" })).status, 404);
+    assert.equal((await request(`/api/tasks/${otherCard.id}/test-assistant/proposal?projectId=${f.project.id}`, cookie)).status, 404);
+    assert.equal((await json(`/api/tasks?projectId=${other.id}`, admin)).tasks[0].column, "progress");
+
+    const draft = await request("/api/tasks", cookie, {
+        requestId: randomUUID(), projectId: f.project.id, title: "Карточка сотрудника", useAi: false
+    });
+    assert.equal(draft.status, 200);
+    const { task } = await draft.json();
+    assert.equal((await request(`/api/tasks/${task.id}/confirm`, cookie, task)).status, 200);
+    assert.equal((await request(`/api/tasks/${task.id}`, cookie, { title: "Уточнённая карточка", expectedRevision: 0 }, "PATCH")).status, 200);
+    assert.equal((await request(`/api/tasks/${task.id}/column`, cookie, { column: "progress" })).status, 200);
+    assert.equal((await json(`/api/tasks?projectId=${f.project.id}`)).tasks[0].title, "Уточнённая карточка");
 });
 
 test("second login requires a full primary login and a distinct installation", async (t) => {

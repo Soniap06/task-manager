@@ -17,6 +17,7 @@ const stateLabels = { backlog_ready: "Карточка сохранена", draf
 let configured = false;
 let busy = false;
 let projects = [];
+let teamProjectId;
 let activeProjectId = "";
 let boardTasks = [];
 let boardVersion = 0;
@@ -122,7 +123,7 @@ function updateControls() {
     byId("openTaskArchive").disabled = busy || !activeProjectId;
     toggleTaskComposer.disabled = !project || project.archived;
     addTaskButton.textContent = busy ? "Подготавливаем карточку…" : "Подготовить карточку";
-    byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : "Выберите проект на странице «Проекты», чтобы начать работу.";
+    byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : teamProjectId ? "Назначенный проект недоступен. Обратитесь к владельцу доски." : "Выберите проект на странице «Проекты», чтобы начать работу.";
     renderBoard();
 }
 
@@ -171,7 +172,11 @@ async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
     configured = status.configured;
     projects = data.projects;
-    connectionStatus.textContent = configured ? "" : "Создание задач недоступно. Проверьте подключение на странице «Проекты».";
+    teamProjectId = status.teamProjectId;
+    byId("projectsLink").hidden = Boolean(teamProjectId);
+    connectionStatus.textContent = configured ? "" : teamProjectId
+        ? "Создание задач недоступно. Обратитесь к владельцу доски."
+        : "Создание задач недоступно. Проверьте подключение на странице «Проекты».";
     let saved = "";
     try { saved = sessionStorage.getItem("task-manager.active-project.v1") || ""; } catch { /* Необязательная настройка. */ }
     const requested = preferredId || activeProjectId || new URLSearchParams(location.search).get("projectId") || saved;

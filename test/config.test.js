@@ -76,7 +76,8 @@ test("team accounts are read from JSON and cannot reuse the primary or private l
     assert.throws(() => loadConfig({ ...env, TEAM_ACCOUNTS: "[" }), { code: "team_accounts" });
     const { auth } = loadConfig(env);
     for (const teamAccounts of [[{ ...account, username: "TEAM" }], [{ ...account, username: "Soniap06" }],
-        [account, { ...account, username: "DEVELOPER" }], [{ ...account, passwordHash: "invalid" }]]) {
+        [account, { ...account, username: "DEVELOPER" }], [{ ...account, passwordHash: "invalid" }],
+        [{ ...account, projectId: "legacy" }], [{ ...account, projectId: null }]]) {
         assert.throws(() => createAuth({ ...auth, teamAccounts }), { code: "team_accounts" });
     }
 });
