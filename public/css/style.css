@@ -28,6 +28,29 @@ body{background:var(--bg-main);font-family:'Be Vietnam Pro',system-ui,sans-serif
 .workspace-project select { padding: 10px; max-width: 100%; }
 [hidden] { display: none !important; }
 
+.profile { max-width: 720px; padding: 22px; }
+.profile .person { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.profile .person > div { min-width: 0; overflow-wrap: anywhere; }
+.profile .person img, .profile .person .avatar-mini {
+    width: 48px;
+    height: 48px;
+    flex-shrink: 0;
+    border-radius: 50%;
+}
+.profile .person img { object-fit: cover; }
+.profile .person .avatar-mini { font: inherit; font-size: 15px; font-weight: 600; line-height: 1; }
+.profile .person h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+.profile p { font-family: inherit; }
+.profile .person p { margin: 3px 0 0; color: #6c5a5e; font-size: 14px; line-height: 1.4; }
+.profile-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 16px 0 0; }
+.profile-metrics > div { min-width: 0; padding: 10px 12px; border-radius: 8px; background: #faf6f6; }
+.profile-metrics dt { color: #6c5a5e; font-size: 13px; overflow-wrap: anywhere; }
+.profile-metrics dd { margin: 4px 0 0; font-size: 16px; font-weight: 600; line-height: 1.3; }
+@media (max-width: 480px) {
+    .profile { padding: 16px; }
+    .profile .person h2 { font-size: 18px; }
+}
+
 /* Управление общей командой */
 .team-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0 8px; flex-wrap: wrap; }
 .employee-edit { margin-top: 16px; }

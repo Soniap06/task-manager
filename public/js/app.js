@@ -29,11 +29,11 @@ function link(text, href) {
     return element;
 }
 
-function person(employee) {
+function person(employee, headingTag = "h3") {
     const element = node("div", undefined, "person");
     const initials = node("span", employee.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join(""), "avatar-mini");
     const text = node("div");
-    text.append(node("h3", employee.name), node("p", [employee.role, employee.grade].filter(Boolean).join(" · ")));
+    text.append(node(headingTag, employee.name), node("p", [employee.role, employee.grade].filter(Boolean).join(" · ")));
     if (employee.avatar_url) {
         const avatar = node("img");
         avatar.src = employee.avatar_url;
@@ -411,17 +411,28 @@ async function events() {
     content.append(records.length ? list : node("p", "Событий пока нет. Они появятся после получения подписанных webhook GitHub."));
 }
 
-async function profile() {
+async function profile(teamProjectId) {
     const employee = await api(`/api/profile${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`);
     if (!employee.id) {
         content.append(node("p", employee.username ? `Для логина «${employee.username}» сотрудник пока не привязан.` : "Вы работаете локально без входа. Для персонального профиля настройте авторизацию."));
         return;
     }
     const card = node("section", undefined, "profile");
-    card.append(person(employee), competencies(employee), skills(employee), node("p", `Ёмкость: ${employee.capacity} ч. на текущий период.`));
+    card.append(person(employee, "h2"), competencies(employee));
+    if (employee.stack?.length) card.append(skills(employee));
     const load = (await api("/api/workloads")).workloads?.find((item) => item.employeeId === employee.id);
-    if (load) card.append(node("p", `Плановая загрузка во всех проектах: ${load.assignedHours} / ${load.capacity} ч. Без оценки: ${load.unknownTasks} задач.`));
-    card.append(node("p", `В работе: ${employee.stats.in_progress}. На проверке: ${employee.stats.in_review}.`));
+    const stats = load ? [
+        [teamProjectId ? "Загрузка в проекте" : "Загрузка по всем проектам", `${load.assignedHours} / ${load.capacity} ч`],
+        ["Задач без оценки", load.unknownTasks]
+    ] : [["Лимит на период", `${employee.capacity} ч`]];
+    stats.push(["В работе", employee.stats.in_progress], ["На проверке", employee.stats.in_review]);
+    const metrics = node("dl", undefined, "profile-metrics");
+    for (const [label, value] of stats) {
+        const row = node("div");
+        row.append(node("dt", label), node("dd", String(value)));
+        metrics.append(row);
+    }
+    card.append(metrics);
     content.append(card);
 }
 
@@ -483,6 +494,6 @@ document.getElementById("logoutLink").onclick = async (event) => {
         await selectProject(status.teamProjectId);
         if (page === "team") await team(status.privateWorkspace ? "sofia" : status.teamEmployeeId, status.teamProjectId);
         else if (page === "events") await events();
-        else if (page === "profile") await profile();
+        else if (page === "profile") await profile(status.teamProjectId);
     }
 })().catch((error) => content.append(node("p", error.message, "panel")));
