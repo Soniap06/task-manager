@@ -18,19 +18,19 @@ class Element {
     set innerHTML(value) { throw new Error(`Unsafe HTML: ${value}`); }
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-function ui(handler = async () => ({})) {
+function ui(handler = async () => ({}), { pathname = "/team", auth = {} } = {}) {
     const body = new Element("body");
-    const ids = Object.fromEntries(["content", "pageTitle", "menuToggle", "navMenu", "logoutLink", "loginLink"].map((id) => [id, new Element("div")]));
+    const ids = Object.fromEntries(["content", "pageTitle", "menuToggle", "navMenu", "logoutLink", "loginLink", "projectsLink"].map((id) => [id, new Element("div")]));
     const queries = { ".project-chip": new Element("span"), ".top-user": new Element("span") };
     const calls = [];
     const context = vm.createContext({
         document: { body, getElementById: (id) => ids[id], querySelector: (key) => queries[key], createElement: (tag) => new Element(tag) },
-        location: { pathname: "/team", search: "", assign() {} }, URLSearchParams, AbortSignal, URL,
+        location: { pathname, search: "", assign() {} }, URLSearchParams, AbortSignal, URL,
         EmployeeOptions: require("../public/js/employee-options"),
         sessionStorage: { getItem() { return ""; } },
         fetch: async (url, options) => {
             calls.push({ url, ...options });
-            let result = url === "/api/auth/status" ? {} : url === "/api/projects" ? { projects: [] } : await handler(url, options);
+            let result = url === "/api/auth/status" ? auth : url === "/api/projects" ? { projects: [] } : await handler(url, options);
             return { ok: !result.__status, status: result.__status || 200, json: async () => result };
         }
     });
@@ -45,6 +45,22 @@ function ui(handler = async () => ({})) {
     } };
 }
 const employee = { id: "karina", name: "Карина", role: "Developer", executor_type: "human", stack: ["Node.js"], capacity: 4, avatar_url: null };
+
+test("workspace menus hide projects for an employee assigned to one board", async () => {
+    const html = fs.readFileSync(require.resolve("../public/index.html"), "utf8");
+    assert.match(html, /id="projectsLink" hidden/);
+
+    for (const pathname of ["/team", "/events", "/profile"]) {
+        const owner = ui(async () => [], { pathname, auth: { authenticated: true, username: "team" } });
+        const assigned = ui(async () => [], { pathname, auth: {
+            authenticated: true, username: "employee", teamEmployeeId: employee.id,
+            teamProjectId: "00000000-0000-4000-8000-000000000001"
+        } });
+        await tick();
+        assert.equal(owner.ids.projectsLink.hidden, false, pathname);
+        assert.equal(assigned.ids.projectsLink.hidden, true, pathname);
+    }
+});
 
 test("employee create normalizes input, prevents duplicate submit and renders safe text", async () => {
     let release;

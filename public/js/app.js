@@ -427,7 +427,6 @@ async function profile() {
 
 async function login() {
     const status = await api("/api/auth/status");
-    document.querySelector('.nav-menu a[href="/projects.html"]').hidden = Boolean(status.teamProjectId);
     if (!status.enabled) {
         content.append(node("p", "Сейчас включён локальный режим без авторизации. Вход настраивается через .env."), link("Открыть доску", "/"));
         return;
@@ -475,6 +474,7 @@ document.getElementById("logoutLink").onclick = async (event) => {
 (async () => {
     pageTitle.textContent = { team: "Сотрудники", events: "События GitHub", profile: "Профиль", login: "Авторизация" }[page] || "Task Manager";
     const status = await api("/api/auth/status");
+    document.getElementById("projectsLink").hidden = Boolean(status.teamProjectId);
     document.querySelector(".top-user").textContent = status.username || "Локальная команда";
     document.getElementById("logoutLink").hidden = !status.authenticated;
     document.getElementById("loginLink").hidden = status.authenticated;
