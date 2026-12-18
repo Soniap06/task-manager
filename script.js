@@ -60,9 +60,9 @@ async function api(url, options = {}) {
     try {
         response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: options.signal || AbortSignal.timeout(generating ? 720_000 : 240_000) });
     } catch { throw Object.assign(new Error(aiPreview ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."), { code: "response_unavailable" }); }
+    if (response.status === 401) WorkspaceSession.redirectToLogin();
     let data;
     try { data = await response.json(); } catch { throw Object.assign(new Error(aiPreview ? "Сервер вернул непонятный ответ. Попробуйте ещё раз." : "Сервер вернул непонятный ответ. Обновите доску."), { code: "response_unavailable" }); }
-    if (response.status === 401) location.assign("/login");
     if (!response.ok) {
         const error = new Error(data.error?.message || `Ошибка HTTP ${response.status}`);
         error.code = data.error?.code || ([502, 503, 504].includes(response.status) ? "response_unavailable" : undefined);

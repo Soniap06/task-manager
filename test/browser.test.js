@@ -33,17 +33,23 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 function browser(handler, draft = null, page = "index", search = "", session = new Map()) {
     const html = fs.readFileSync(require.resolve(`../${page}.html`), "utf8");
     const nodes = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map((match) => [match[1], new Element()]));
+    if (page === "projects") nodes.projectsLayout.hidden = /id="projectsLayout"[^>]*\bhidden\b/.test(html);
     const storage = new Map(draft ? [[draftKey(draft.projectId), JSON.stringify(draft)]] : []);
     const calls = [];
     const intervals = [];
+    const windowEvents = new Element();
+    const body = new Element("body");
+    const navigation = [];
     const context = vm.createContext({
-        document: { getElementById: (id) => nodes[id], createElement: (tag) => new Element(tag) },
+        document: { body, getElementById: (id) => nodes[id], createElement: (tag) => new Element(tag) },
+        window: windowEvents,
         localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
         sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
         setInterval: (callback) => intervals.push(callback),
         setTimeout: (callback) => setImmediate(callback),
         DecompositionDraft: require("../public/js/decomposition-draft"),
-        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams, location: { search },
+        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams,
+        location: { pathname: `/${page}.html`, search, replace: (target) => navigation.push(target), reload: () => navigation.push("reload") },
         fetch: async (url, options) => {
             calls.push({ url, options });
             let result;
@@ -53,15 +59,51 @@ function browser(handler, draft = null, page = "index", search = "", session = n
             return { ok: !result?.__status || result.__status < 400, status: result?.__status || 200, json: async () => result };
         }
     });
+    vm.runInContext(fs.readFileSync(require.resolve("../public/js/workspace-session.js"), "utf8"), context);
     if (page === "index") {
         for (const file of ["task-decomposition.js", "sprint-editor.js", "sprint-plan.js", "test-assistant.js"]) {
             vm.runInContext(fs.readFileSync(require.resolve("../public/js/" + file), "utf8"), context);
         }
     }
     vm.runInContext(fs.readFileSync(require.resolve(page === "index" ? "../script.js" : "../projects.js"), "utf8"), context);
-    return { nodes, storage, session, context, calls, intervals };
+    return { nodes, storage, session, context, calls, intervals, windowEvents, navigation, body };
 }
 const task = (patch = {}) => ({ ...specification, branch: "feat/example", projectId: projectA.id, repository: projectA.fullName, id: "task-1", column: "todo", state: "branch_created", branchUrl: "https://github.com/example/books/tree/feat/example", ...patch });
+
+test("projects stay hidden until loaded and while a history restore rechecks the session", async () => {
+    const f = browser(async () => [], null, "projects");
+    const { projectsLayout, projectInfo } = f.nodes;
+    assert.equal(projectsLayout.hidden, true);
+    await tick();
+    assert.equal(projectsLayout.hidden, false);
+    assert.match(projectInfo.textContent, /example\/books/);
+
+    f.windowEvents.listeners.pagehide({ persisted: true });
+    assert.equal(f.body.hidden, true);
+    f.windowEvents.listeners.pageshow({ persisted: true });
+    assert.deepEqual(f.navigation, ["reload"]);
+    assert.equal(f.body.hidden, true);
+});
+
+test("logout from another tab conceals the board and projects even while requests are in flight", async () => {
+    for (const page of ["index", "projects"]) {
+        const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [task()] } : [], null, page);
+        f.windowEvents.listeners.storage({ key: "task-manager.logout.v1", newValue: "1" });
+        await tick();
+        assert.equal(f.body.hidden, true, page);
+        assert.deepEqual(f.navigation, ["/login"], page);
+    }
+});
+
+test("an expired session hides loaded projects before redirecting", async () => {
+    const f = browser(async () => [], null, "projects");
+    await tick();
+    assert.equal(f.nodes.projectsLayout.hidden, false);
+    f.context.fetch = async () => ({ status: 401 });
+    await assert.rejects(f.context.api("/api/projects"), /Требуется вход/);
+    assert.equal(f.body.hidden, true);
+    assert.deepEqual(f.navigation, ["/login"]);
+});
 
 test("the test assistant restores a proposal and disables discard after an uncertain GitHub write", async () => {
     const saved = {
