@@ -60,7 +60,8 @@ async function fixture(t) {
     const project = await projects.connect({ repositoryId: 101 });
     let generations = 0;
     const service = new TaskService(store, github, async () => { generations++; return specification; }, projects);
-    const config = loadConfig({ DATA_DIR: dir, PORT: "0" });
+    const config = loadConfig({ DATA_DIR: dir, PORT: "0" }, dir);
+    config.root = path.resolve(__dirname, "..");
     config.github = github.config;
     t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
     return { dir, store, github, service, projects, project, config, generations: () => generations };
