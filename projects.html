@@ -35,7 +35,7 @@
     <p class="page-intro" id="projectIntro">Подключите репозиторий и выберите проект, с которым будете работать на доске.</p>
     <p id="connectionStatus" role="status">Подключаемся к серверу…</p>
     <p id="feedback" role="status" aria-live="polite"></p>
-    <div class="projects-layout">
+    <div id="projectsLayout" class="projects-layout" hidden>
     <section class="project-panel" aria-label="Рабочий проект">
         <div class="panel-heading"><span class="panel-icon" aria-hidden="true">▦</span><div><h2>Рабочий проект</h2><p>Репозиторий и настройки его доски</p></div></div>
         <label for="projectSelect">Проект и репозиторий</label>
@@ -69,6 +69,7 @@
     </div>
     <footer>Task Manager · учебный проект по технологиям программирования</footer>
 </main>
+<script src="/js/workspace-session.js"></script>
 <script src="projects.js"></script>
 </body>
 </html>
