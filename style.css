@@ -238,6 +238,23 @@
 }
 #decompositionDialog::backdrop, #sprintDialog::backdrop, #sprintPlanDialog::backdrop, #testAssistantDialog::backdrop { background: rgb(40 14 23 / 38%); }
 #decompositionDialog .task-dialog-header, #sprintDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header, #testAssistantDialog .task-dialog-header { flex-direction: row; align-items: center; margin-bottom: 12px; }
+#decompositionDialog, #sprintPlanDialog {
+    box-sizing: border-box;
+    width: min(690px, calc(100vw - 24px));
+    max-width: calc(100% - 24px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+}
+#decompositionDialog .draft-field > :is(input, textarea),
+#sprintPlanDialog select { box-sizing: border-box; max-width: 100%; }
+#decompositionDialog .btn, #sprintPlanDialog .btn { max-width: 100%; white-space: normal; }
+#closeSprintPlan { flex-shrink: 0; }
+@media (max-width: 480px) {
+    #decompositionDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header { gap: 8px; }
+    #decompositionDialog .draft-field > :is(input, textarea),
+    #sprintPlanDialog select { font-size: 16px; }
+}
 #testAssistantDialog {
     box-sizing: border-box;
     overflow-x: hidden;
@@ -344,7 +361,7 @@
 #decompositionStatus, #decompositionNote { font-size: 12px; line-height: 1.55; }
 #decompositionStatus:empty { display: none; }
 #decompositionEditor { min-width: 0; border: 0; padding: 0; margin: 14px 0 0; }
-#decompositionList { display: grid; gap: 8px; margin-bottom: 10px; }
+#decompositionList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 10px; }
 #decompositionList:empty { display: none; }
 .subtask-editor { border: 1px solid var(--rose-border); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
 .subtask-editor summary { font-size: 13px; font-weight: 600; cursor: pointer; }

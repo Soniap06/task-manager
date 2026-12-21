@@ -257,7 +257,24 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 const { projectId, prompt } = decompositionInput(await readJson(request, 32768));
                 checkProjectAccess(projectId);
                 if (projects.find(projectId).archived) throw new AppError(409, "project_archived", "Выберите действующий проект.");
-                const result = validateDecomposition(await generate(prompt, { decomposition: true }), prompt);
+                let modelMs = 0;
+                let attempts = 0;
+                const started = performance.now();
+                let result;
+                try {
+                    result = validateDecomposition(await generate(prompt, {
+                        decomposition: true,
+                        onModelResponse(duration) {
+                            modelMs += duration;
+                            attempts++;
+                        }
+                    }), prompt);
+                } finally {
+                    // The admission limit returns 429 immediately. The LM Studio endpoint may have its own queue.
+                    const timing = ["taskmanager-queue;dur=0", `decomposition;dur=${(performance.now() - started).toFixed(1)}`];
+                    if (attempts) timing.push(`lmstudio;dur=${modelMs.toFixed(1)};desc="${attempts} HTTP attempt(s)"`);
+                    response.setHeader("Server-Timing", timing.join(", "));
+                }
                 json(response, 200, result);
                 return;
             }
