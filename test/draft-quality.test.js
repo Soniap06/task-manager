@@ -14,6 +14,31 @@ test("does not reopen explicitly excluded scope and catches the actual field que
     assert.equal(questionIssues(["Какое поле отвечает за название категории?", "Какое поле отвечает за импорт категорий?"]).length, 2);
     assert.equal(questionIssues(["Какие поля обязательны у категории?"]).length, 0);
 });
+
+test("search reset keeps settled filters and sort order without blocking open choices", () => {
+    const reset = "Добавить кнопку сброса поиска привычек.";
+    const filters = "Нужно ли сбрасывать выбранные фильтры при очистке поиска?";
+    const sorting = "Должен ли сброс поиска менять текущий порядок результатов?";
+    const sortChoice = "Какую сортировку применять после очистки строки поиска?";
+    const emptyResult = "Что показать после сброса поиска, если с активными фильтрами нет результатов?";
+    const input = reset + " Очистить поле поиска, активные фильтры и сортировку оставить как есть.";
+    assert.deepEqual(historyIssues([filters, sorting, sortChoice, emptyResult], [], input).map(({ question }) => question), [filters, sorting, sortChoice]);
+    assert.deepEqual(historyIssues([filters, sorting], [], reset + " Нужно уточнить, сохранять ли фильтры и сортировку."), []);
+
+    const question = "Сохранять текущую сортировку после очистки строки поиска?";
+    const history = [{ question, answer: "Да, сохранить текущий порядок." }];
+    assert.deepEqual(historyIssues([filters, sorting], history, reset).map(({ question }) => question), [sorting]);
+    assert.deepEqual(historyIssues([filters, sorting], [{ question, answer: "Пока не решили." }], reset), []);
+    assert.deepEqual(historyIssues([filters, sorting], [{
+        question: "Сохранять ли фильтры и сортировку после сброса поиска?",
+        answer: "Фильтры сохранить."
+    }], reset).map(({ question }) => question), [filters]);
+    assert.deepEqual(historyIssues([filters, sorting], [{
+        question: "Что делать с фильтрами после очистки строки поиска?",
+        answer: "Оставить как есть."
+    }], reset).map(({ question }) => question), [filters]);
+});
+
 test("model suggestions are not evidence for description claims", () => {
     assert.equal(descriptionIssues("Показывать результаты на отдельной странице результатов.", "Поиск", [{ question: "На отдельной странице?", answer: "Порядок результатов сохранить" }]).length, 1);
     assert.equal(descriptionIssues("Показывать результаты на отдельной странице результатов.", "Поиск", [{ question: "Где?", answer: "На отдельной странице результатов" }]).length, 0);

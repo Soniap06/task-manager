@@ -76,6 +76,44 @@ test("failed replacement preserves submitted history and never confirms a branch
     assert.equal(calls, 3);
 });
 
+test("search reset retries questions already settled in the request and a previous round", async (t) => {
+    const f = await fixture(t);
+    const input = "Добавить кнопку сброса поиска привычек. При очистке поисковой строки активные фильтры оставить без изменений.";
+    const first = [
+        "Какой порядок сортировки оставить после очистки строки поиска?",
+        "Нужно ли вернуть фокус в поле поиска?",
+        "Когда показывать кнопку сброса?"
+    ];
+    const repeated = [
+        "Должен ли сброс поиска затронуть текущие фильтры?",
+        "Нужно ли сбрасывать порядок результатов после очистки запроса?"
+    ];
+    const answers = ["Сохранить текущую сортировку.", "Да.", "Когда в строке есть текст."];
+    const description = "Добавить кнопку сброса поиска привычек, когда в строке есть текст. Очищать только поисковую строку, сохраняя активные фильтры и текущую сортировку. Вернуть фокус в поле поиска.";
+    let calls = 0;
+    f.service.generate = createLlm({}, { fetchFn: async (_, { body }) => {
+        const request = JSON.parse(JSON.parse(body).messages.at(-1).content);
+        calls++;
+        if (calls === 3) {
+            assert.deepEqual(request.correction.rejected.map(({ question }) => question), repeated);
+            assert.deepEqual(request.lastAnswers, first.map((question, index) => ({ question, answer: answers[index] })));
+        }
+        return reply(calls === 1 ? first : calls === 2 ? repeated : [], {
+            title: "Сброс поиска привычек",
+            description: calls === 1 ? input : description
+        });
+    } });
+    let task = await f.service.create({ requestId: randomUUID(), projectId: f.project.id, title: input, grilling: true });
+    assert.deepEqual(task.questions, first);
+    task = await f.service.clarify(task.id, { title: task.title, description: task.description, answers, draftRevision: task.draftRevision });
+    assert.equal(task.state, "draft_ready");
+    assert.deepEqual(task.questions, []);
+    assert.equal(task.description, description);
+    assert.deepEqual(task.clarifications.map(({ answer }) => answer), answers);
+    assert.equal(f.github.creates, 0);
+    assert.equal(calls, 3);
+});
+
 test("empty optional review can recover omitted first-round questions before branch naming", async (t) => {
     const f = await fixture(t);
     const input = "Добавить экспорт задач";
