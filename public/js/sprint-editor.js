@@ -16,6 +16,8 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, o
     const assignmentEmployee = byId("sprintAssignmentEmployee");
     const assignmentStatus = byId("sprintAssignmentStatus");
     const assignmentResult = byId("sprintAssignmentResult");
+    const assignmentRejections = byId("sprintAssignmentRejections");
+    const assignmentRejectionList = byId("sprintAssignmentRejectionList");
     const previewButton = byId("previewSprintAssignment");
     const batchButton = byId("planSprintCards");
     const applyButton = byId("applySprintAssignment");
@@ -113,6 +115,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, o
     function resetAssignment(state) {
         state.proposal = null;
         assignmentResult.hidden = true;
+        assignmentRejections.hidden = true;
         const saved = hasSavedPlanningInputs(state);
         previewButton.disabled = !saved || !assignmentTask.value;
         batchButton.disabled = !saved;
@@ -279,6 +282,7 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, o
         state.proposal = proposal;
         previewButton.disabled = true;
         assignmentResult.hidden = true;
+        assignmentRejections.hidden = true;
         assignmentStatus.textContent = "Проверяем компетенции и часы…";
         try {
             const preview = await api("/api/tasks/" + encodeURIComponent(task.id) + "/assignment-preview", {
@@ -286,6 +290,10 @@ function setupSprintEditor({ byId, api, element, currentProject, refreshBoard, o
             });
             if (!isCurrent(state) || state.proposal !== proposal) return;
             const candidates = preview.candidates.filter((candidate) => candidate.eligible);
+            const rejected = preview.ready ? preview.candidates.filter((candidate) => !candidate.eligible) : [];
+            assignmentRejectionList.replaceChildren(...rejected.map((candidate) =>
+                element("li", "", `${candidate.name} — ${candidate.reasons.join(" ")}`)));
+            assignmentRejections.hidden = rejected.length === 0;
             if (!candidates.length) {
                 assignmentStatus.textContent = preview.ready
                     ? "Нет исполнителя с нужными компетенциями и достаточным подтверждённым временем."

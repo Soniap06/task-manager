@@ -363,6 +363,9 @@
 .sprint-card { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; overflow-wrap: anywhere; }
 .sprint-card input { flex-shrink: 0; margin-top: 2px; }
 .sprint-hours-hint { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+#sprintAssignmentRejections { margin-top: 12px; }
+#sprintAssignmentRejectionList { margin: 0; padding-inline-start: 20px; line-height: 1.5; overflow-wrap: anywhere; }
+#sprintAssignmentRejectionList li + li { margin-top: 4px; }
 .sprint-hours { padding: 6px 2px; overflow-wrap: anywhere; }
 .sprint-hours + .sprint-hours { border-top: 1px solid var(--rose-border); }
 .sprint-hours-field.draft-field { display: grid; grid-template-columns: minmax(0, 1fr) 76px; align-items: center; gap: 8px; margin: 0; }
