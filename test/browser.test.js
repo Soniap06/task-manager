@@ -269,7 +269,7 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
                 ready: true, estimatedHours: 3, recommendedId: "karina",
                 candidates: [
                     { employeeId: "karina", name: "Карина", capacity: 4, projectedHours: 3, eligible: true },
-                    { employeeId: "sofia", name: "София", eligible: false }
+                    { employeeId: "sofia", name: "София", eligible: false, reasons: ["Часы на спринт не заданы."] }
                 ]
             };
         }
@@ -289,6 +289,8 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.nodes.sprintAssignmentResult.hidden, false);
     assert.equal(f.nodes.sprintAssignmentEmployee.children[0].textContent, "Карина · останется 1 ч");
     assert.equal(f.nodes.sprintAssignmentEmployee.children.length, 1);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, false);
+    assert.equal(f.nodes.sprintAssignmentRejectionList.children[0].textContent, "София — Часы на спринт не заданы.");
     assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
 
     const input = f.nodes.sprintAvailability.children[0].children[0].children[0];
@@ -296,6 +298,7 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     input.listeners.input();
     assert.equal(f.nodes.previewSprintAssignment.disabled, true);
     assert.equal(f.nodes.sprintAssignmentResult.hidden, true);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
     await f.nodes.applySprintAssignment.listeners.click();
     assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
 
@@ -306,6 +309,49 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.nodes.sprintAssignmentStatus.textContent, "Исполнитель назначен.");
     assert.equal(f.nodes.sprintAvailability.children[0].children[1].children[1].textContent, "Остаток 1 ч");
     assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
+});
+
+test("sprint shows API reasons next to each name even when nobody can be assigned", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 3, projectId: projectA.id, name: "Спринт",
+        startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["ready", "unestimated"], availability: {}
+    };
+    const cards = [task({ id: "ready", estimatedHours: 3 }), task({ id: "unestimated" })];
+    const f = browser(async (url) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url.endsWith("/ready/assignment-preview")) return {
+            ready: true,
+            candidates: [
+                { name: "Карина", eligible: false, reasons: ["Недостаточно свободных часов."] },
+                { name: "София", eligible: false, reasons: ["Не все требуемые компетенции указаны в профиле."] },
+                { name: "Ольга", eligible: false, reasons: ["Не все требуемые компетенции указаны в профиле.", "Часы на спринт не заданы."] }
+            ]
+        };
+        if (url.endsWith("/unestimated/assignment-preview")) return {
+            ready: false,
+            candidates: [{ name: "Карина", eligible: false, reasons: ["Укажите оценку и группы для незавершённой задачи."] }]
+        };
+        return [];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    await f.nodes.previewSprintAssignment.listeners.click();
+
+    assert.equal(f.nodes.sprintAssignmentResult.hidden, true);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, false);
+    assert.deepEqual(f.nodes.sprintAssignmentRejectionList.children.map((row) => row.textContent), [
+        "Карина — Недостаточно свободных часов.",
+        "София — Не все требуемые компетенции указаны в профиле.",
+        "Ольга — Не все требуемые компетенции указаны в профиле. Часы на спринт не заданы."
+    ]);
+
+    f.nodes.sprintAssignmentTask.value = "unestimated";
+    f.nodes.sprintAssignmentTask.listeners.change();
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
+    await f.nodes.previewSprintAssignment.listeners.click();
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
+    assert.match(f.nodes.sprintAssignmentStatus.textContent, /Укажите оценку и компетенции/);
 });
 
 test("sprint editor enables the Backlog action as soon as a sprint with cards is saved", async () => {
