@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const { createApp } = require("../server");
 const { createLlm } = require("../lib/llm");
-const { validateDecomposition } = require("../lib/decomposition");
+const { decompositionMessages, decompositionSchema, validateDecomposition } = require("../lib/decomposition");
 const { fixture } = require("./helpers");
 
 test("decomposition is an authenticated project preview that neither persists tasks nor calls GitHub", async (t) => {
@@ -42,9 +42,11 @@ test("decomposition is an authenticated project preview that neither persists ta
     assert.equal((await preview(input, { ...auth, Origin: "https://other.example" })).status, 403);
     assert.equal((await preview({ ...input, projectId: "other" })).status, 404);
     assert.equal((await preview({ ...input, prompt: " " })).status, 400);
+    assert.equal((await preview({ ...input, prompt: "Разбить ровно на 6 проверок CSV." })).status, 400);
     assert.equal(calls, 0);
     const response = await preview(input);
     assert.equal(response.status, 200);
+    assert.match(response.headers.get("server-timing"), /^taskmanager-queue;dur=0, decomposition;dur=\d+\.\d, lmstudio;dur=\d+\.\d;desc="1 HTTP attempt\(s\)"$/u);
     assert.deepEqual(await response.json(), planned);
 
     const scope = "Добавить CSV-экспорт только для задач текущего проекта.";
@@ -85,6 +87,7 @@ test("decomposition is an authenticated project preview that neither persists ta
     respond = () => { throw new DOMException("expired", "TimeoutError"); };
     const timedOut = await preview(input);
     assert.equal(timedOut.status, 504);
+    assert.match(timedOut.headers.get("server-timing"), /lmstudio;dur=\d+\.\d/u);
     assert.equal((await timedOut.json()).error.code, "llm_timeout");
 
     respond = () => Response.json({ choices: [{ message: { content: JSON.stringify(planned) } }] });
@@ -94,6 +97,49 @@ test("decomposition is an authenticated project preview that neither persists ta
     assert.equal(calls, invalidResults.length + 5);
     assert.deepEqual(f.store.list(), []);
     assert.equal(f.github.creates, 0);
+});
+
+test("an explicit count reaches the schema without treating a limit as an exact count", () => {
+    const { tasks } = decompositionSchema("Разбить на 3 отдельные подзадачи.").properties;
+    assert.equal(tasks.minItems, 3);
+    assert.equal(tasks.maxItems, 3);
+    assert.equal(JSON.parse(decompositionMessages("Разбить на две проверки.").at(-1).content).expectedCount, 2);
+    for (const source of ["Не больше 3 подзадач.", "Проверить отчёт со столбцом 2."]) {
+        const { tasks } = decompositionSchema(source).properties;
+        assert.equal(tasks.minItems, 2);
+        assert.equal(tasks.maxItems, 5);
+    }
+});
+
+test("two specified CSV checks reject extra rows and checks outside the stated scope", () => {
+    const source = "Разбить ровно на две проверки CSV: проверить столбцы «Название», «Дата», «Статус» и проверить только заголовки при пустом списке.";
+    const row = (title, description) => ({ title, description, estimatedHours: 1, requiredGroups: ["testing"] });
+    const columns = row("Проверить столбцы выгрузки CSV", "Проверить названия столбцов: Название, Дата и Статус.");
+    const empty = row("Проверить выгрузку пустого списка", "При пустом списке в файле должны остаться только заголовки.");
+    const extra = [
+        row("Проверить кодировку CSV", "Проверить UTF-8."),
+        row("Проверить разделитель", "Проверить запятые."),
+        row("Проверить доступ к выгрузке", "Проверить права на экспорт.")
+    ];
+    assert.deepEqual(validateDecomposition({ tasks: [columns, empty] }, source).tasks, [columns, empty]);
+    const phrased = [
+        { ...columns, title: "Проверить структуру CSV" },
+        { ...empty, title: "Пустая выгрузка", description: "Проверить, что при отсутствии записей остаётся только строка заголовков." }
+    ];
+    assert.deepEqual(validateDecomposition({ tasks: phrased }, source).tasks, phrased);
+    assert.deepEqual(validateDecomposition({ tasks: [{ ...columns, description: columns.description.replace("Статус", "Стatus") }, empty] }, source).tasks,
+        [columns, empty]);
+    assert.throws(() => validateDecomposition({ tasks: [columns, empty, ...extra] }, source), { code: "decomposition_count" });
+    assert.throws(() => validateDecomposition({ tasks: [columns, extra[0]] }, source), { code: "decomposition_scope" });
+    assert.throws(() => validateDecomposition({ tasks: [columns, { ...empty, description: empty.description + " Проверить также кодировку UTF-8." }] }, source),
+        { code: "decomposition_scope" });
+    for (const extraText of ["Не скачивать файл.", "Авторизацию не менять.", "csvChecks: пустой список."]) {
+        assert.throws(() => validateDecomposition({ tasks: [columns, { ...empty, description: empty.description + " " + extraText }] }, source),
+            { code: "decomposition_scope" });
+    }
+    assert.throws(() => validateDecomposition({ tasks: [{ ...columns, description: "Проверить Название и Дату." }, empty] }, source),
+        { code: "decomposition_scope" });
+    assert.deepEqual(validateDecomposition({ tasks: [columns, extra[0]] }, "Добавить выгрузку CSV и проверку кодировки.").tasks, [columns, extra[0]]);
 });
 
 test("project scope goes to the matching task and does not replace the model description", () => {
