@@ -6,6 +6,7 @@ const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { createApp } = require("../server");
 const { GitHubClient } = require("../lib/github");
+const { AppError } = require("../lib/errors");
 const { TestAssistant } = require("../lib/test-assistant");
 const { documentationFiles, documentationName } = require("../lib/documentation-proposal");
 const { selectedFiles, demoDir, demoRepositoryDir, proposalDiff, runTestProposal } = require("../lib/test-proposal");
@@ -16,6 +17,34 @@ const passed = { cases: [
     { name: "Пустой массив", values: [], expected: 0 }
 ] };
 const failed = { cases: [{ name: "Неверное ожидание", values: [2, 4], expected: 2 }] };
+const suggested = { cases: passed.cases.map(({ name, values }) => ({ name, values })) };
+
+test("the test assistant preserves exact input arrays and explicit expectations without asking the model", async () => {
+    const source = await readFile(path.join(demoDir, "average.cjs"), "utf8");
+    const checker = await readFile(path.join(demoDir, "check.cjs"), "utf8");
+    const assistant = new TestAssistant(null, null, () => assert.fail("Explicit inputs must not be sent to the model"));
+    const prepare = (description, existing = { cases: [] }) => assistant.prepareTests({
+        async readFilesAtCommit() { return [source, JSON.stringify(existing), checker]; }
+    }, sha, { title: "Тесты для среднего", description });
+    const result = await prepare("Проверить функцию среднего ровно на этих четырёх примерах: [2, 4] → 3; [-4, -2] → -3; [7] → 7; [] → 0.");
+    assert.deepEqual(JSON.parse(result.content).cases.map(({ values, expected }) => [values, expected]), [
+        [[2, 4], 3], [[-4, -2], -3], [[7], 7], [[], 0]
+    ]);
+    assert.equal(result.check.status, "passed");
+
+    await assert.rejects(prepare("Ровно четыре примера: [2, 4] → 3; [7] → 7."), { code: "test_case_count" });
+    await assert.rejects(prepare("Ровно два теста: [2, 4]; [2, 4]."), { code: "test_case_inputs" });
+    await assert.rejects(prepare("Проверить [2, 4] → число."), { code: "test_cases" });
+    await assert.rejects(prepare("Проверить [2, 4] → 3.", failed), { code: "test_case_conflict" });
+
+    const explicitFailure = await prepare("Проверить [2, 4] → 2.");
+    assert.equal(explicitFailure.check.status, "failed");
+    assert.deepEqual(explicitFailure.check.failures.map(({ values, expected, actual }) => [values, expected, actual]), [
+        [[2, 4], 2, 3]
+    ]);
+    const inputOnly = await prepare("Ровно два теста: [-2, 1]; [9].");
+    assert.deepEqual(JSON.parse(inputOnly.content).cases.map(({ expected }) => expected), [-0.5, 9]);
+});
 
 test("a Tests card previews pinned files and applies only confirmed passing tests on its generated branch", async (t) => {
     const f = await fixture(t);
@@ -32,7 +61,8 @@ test("a Tests card previews pinned files and applies only confirmed passing test
     const baseline = await readFile(path.join(demoDir, "average.cases.json"), "utf8");
     const checker = await readFile(path.join(demoDir, "check.cjs"), "utf8");
     let remoteChecker = checker;
-    let response = passed;
+    let response = suggested;
+    let missingFixture = false;
     let head = sha;
     let writes = 0;
     let generated = 0;
@@ -46,6 +76,7 @@ test("a Tests card previews pinned files and applies only confirmed passing test
         async readFilesAtCommit(directory, files, ref) {
             assert.equal(ref, head);
             assert.equal(directory, demoRepositoryDir);
+            if (missingFixture) throw new AppError(409, "test_files_missing", "Файл отсутствует.");
             if (files.length === 1) {
                 assert.deepEqual(files, ["average.cases.json"]);
                 return [commitContent || baseline];
@@ -89,22 +120,28 @@ test("a Tests card previews pinned files and applies only confirmed passing test
     assert.equal((await post("preview", { files: selectedFiles }, "https://foreign.example")).status, 403);
     assert.equal((await post("preview", { files: selectedFiles, projectId: "foreign" })).status, 404);
     assert.equal((await preview([selectedFiles[0], "../other.cjs"])).status, 400);
+    missingFixture = true;
+    const missing = await preview();
+    assert.equal(missing.status, 409);
+    assert.match((await missing.json()).error.message, /examples\/ai-test-demo/u);
+    missingFixture = false;
     remoteChecker = "// Changed test runner";
     const changedChecker = await preview();
     assert.equal(changedChecker.status, 409);
     assert.equal((await changedChecker.json()).error.code, "test_source");
     remoteChecker = checker;
     assert.equal(generated, 0);
-    response = { ...passed, path: "../other.cjs" };
+    response = { ...suggested, path: "../other.cjs" };
     assert.equal((await preview()).status, 502);
-    response = failed;
+    response = suggested;
+    commitContent = JSON.stringify(failed);
     const broken = await (await preview()).json();
     assert.equal(broken.check.status, "failed");
     assert.match(broken.check.output, /Неверное ожидание/u);
     assert.deepEqual(broken.check.failures, [{ name: "Неверное ожидание", values: [2, 4], expected: 2, actual: 3 }]);
     assert.equal((await decide(broken.id, "apply")).status, 409);
 
-    response = passed;
+    commitContent = undefined;
     const rejected = await (await preview()).json();
     assert.deepEqual(await current(), rejected);
     assert.equal(rejected.head, sha);
