@@ -33,16 +33,23 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 function browser(handler, draft = null, page = "index", search = "", session = new Map()) {
     const html = fs.readFileSync(require.resolve(`../${page}.html`), "utf8");
     const nodes = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map((match) => [match[1], new Element()]));
+    if (page === "projects") nodes.projectsLayout.hidden = /id="projectsLayout"[^>]*\bhidden\b/.test(html);
     const storage = new Map(draft ? [[draftKey(draft.projectId), JSON.stringify(draft)]] : []);
     const calls = [];
     const intervals = [];
+    const windowEvents = new Element();
+    const body = new Element("body");
+    const navigation = [];
     const context = vm.createContext({
-        document: { getElementById: (id) => nodes[id], createElement: (tag) => new Element(tag) },
+        document: { body, getElementById: (id) => nodes[id], createElement: (tag) => new Element(tag) },
+        window: windowEvents,
         localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
         sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
         setInterval: (callback) => intervals.push(callback),
+        setTimeout: (callback) => setImmediate(callback),
         DecompositionDraft: require("../public/js/decomposition-draft"),
-        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams, location: { search },
+        TaskWorkStatuses: require("../public/js/task-work-status"), EmployeeOptions: require("../public/js/employee-options"), crypto: { randomUUID }, AbortSignal, URL, URLSearchParams,
+        location: { pathname: `/${page}.html`, search, replace: (target) => navigation.push(target), reload: () => navigation.push("reload") },
         fetch: async (url, options) => {
             calls.push({ url, options });
             let result;
@@ -52,15 +59,146 @@ function browser(handler, draft = null, page = "index", search = "", session = n
             return { ok: !result?.__status || result.__status < 400, status: result?.__status || 200, json: async () => result };
         }
     });
+    vm.runInContext(fs.readFileSync(require.resolve("../public/js/workspace-session.js"), "utf8"), context);
     if (page === "index") {
-        for (const file of ["task-decomposition.js", "sprint-editor.js", "sprint-plan.js"]) {
+        for (const file of ["task-decomposition.js", "sprint-editor.js", "sprint-plan.js", "test-assistant.js"]) {
             vm.runInContext(fs.readFileSync(require.resolve("../public/js/" + file), "utf8"), context);
         }
     }
     vm.runInContext(fs.readFileSync(require.resolve(page === "index" ? "../script.js" : "../projects.js"), "utf8"), context);
-    return { nodes, storage, session, context, calls, intervals };
+    return { nodes, storage, session, context, calls, intervals, windowEvents, navigation, body };
 }
 const task = (patch = {}) => ({ ...specification, branch: "feat/example", projectId: projectA.id, repository: projectA.fullName, id: "task-1", column: "todo", state: "branch_created", branchUrl: "https://github.com/example/books/tree/feat/example", ...patch });
+
+test("projects stay hidden until loaded and while a history restore rechecks the session", async () => {
+    const f = browser(async () => [], null, "projects");
+    const { projectsLayout, projectInfo } = f.nodes;
+    assert.equal(projectsLayout.hidden, true);
+    await tick();
+    assert.equal(projectsLayout.hidden, false);
+    assert.match(projectInfo.textContent, /example\/books/);
+
+    f.windowEvents.listeners.pagehide({ persisted: true });
+    assert.equal(f.body.hidden, true);
+    f.windowEvents.listeners.pageshow({ persisted: true });
+    assert.deepEqual(f.navigation, ["reload"]);
+    assert.equal(f.body.hidden, true);
+});
+
+test("logout from another tab conceals the board and projects even while requests are in flight", async () => {
+    for (const page of ["index", "projects"]) {
+        const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [task()] } : [], null, page);
+        f.windowEvents.listeners.storage({ key: "task-manager.logout.v1", newValue: "1" });
+        await tick();
+        assert.equal(f.body.hidden, true, page);
+        assert.deepEqual(f.navigation, ["/login"], page);
+    }
+});
+
+test("an expired session hides loaded projects before redirecting", async () => {
+    const f = browser(async () => [], null, "projects");
+    await tick();
+    assert.equal(f.nodes.projectsLayout.hidden, false);
+    f.context.fetch = async () => ({ status: 401 });
+    await assert.rejects(f.context.api("/api/projects"), /Требуется вход/);
+    assert.equal(f.body.hidden, true);
+    assert.deepEqual(f.navigation, ["/login"]);
+});
+
+test("the test assistant restores a proposal and disables discard after an uncertain GitHub write", async () => {
+    const saved = {
+        id: "test-proposal", head: "a".repeat(40), branch: "feat/example", diff: "+Новый тест",
+        check: { status: "passed", output: "Тесты прошли" }
+    };
+    let proposal = null;
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/tasks?")) return { tasks: [task()] };
+        if (url.includes("/test-assistant/proposal?")) return { proposal };
+        if (url.endsWith("/test-assistant/preview")) {
+            proposal = saved;
+            return proposal;
+        }
+        if (url.endsWith("/test-assistant/decide")) {
+            assert.equal(JSON.parse(options.body).action, "apply");
+            proposal = { ...proposal, applyUncertain: true };
+            return { __status: 409, error: { code: "test_commit_unknown", message: "Подтвердите повторно." } };
+        }
+        return [];
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    const open = f.nodes.taskTests;
+    await open.listeners.click();
+    await f.nodes.testAssistantForm.listeners.submit({ preventDefault() {} });
+    assert.equal(f.nodes.testAssistantDiff.children[0].children[1].textContent, "Новый тест");
+    f.nodes.closeTestAssistant.listeners.click();
+    f.nodes.testAssistantDialog.listeners.close();
+
+    await open.listeners.click();
+    assert.equal(f.nodes.testAssistantPreview.hidden, false);
+    assert.equal(f.nodes.testAssistantDiff.children[0].children[1].textContent, "Новый тест");
+    assert.equal(f.nodes.testAssistantOutput.textContent, saved.check.output);
+    assert.equal(f.nodes.applyTests.disabled, false);
+    await f.nodes.applyTests.listeners.click();
+    assert.equal(f.nodes.discardTests.disabled, true);
+    assert.equal(f.nodes.applyTests.textContent, "Повторить подтверждение");
+});
+
+test("the test assistant explains a failed case and keeps branch writes disabled", async () => {
+    const proposal = {
+        id: "test-proposal", head: "a".repeat(40), branch: "feat/example", diff: "+Новый тест",
+        check: { status: "failed", failures: [{ name: "Два числа", values: [2, 4], expected: 2, actual: 3 }] }
+    };
+    const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [task()] }
+        : url.includes("/test-assistant/proposal?") ? { proposal } : []);
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    await f.nodes.taskTests.listeners.click();
+    assert.match(f.nodes.testAssistantOutput.textContent, /Два числа\nВызов average\(\[2,4\]\)\. Ожидалось 2, получено 3\./u);
+    assert.equal(f.nodes.applyTests.disabled, true);
+});
+
+test("the documentation action sends the two chosen paths and shows the destination", async () => {
+    const saved = {
+        id: "documentation-proposal", head: "a".repeat(40), branch: "feat/example",
+        diff: "--- a/docs/export.md\n+++ b/docs/export.md\n@@ -1 +1,2 @@\n-Старый текст\n+<!-- task-manager:average:start -->\n+## Экспорт CSV\n",
+        source: "src/export.js", file: "docs/export.md", check: { status: "passed", scope: "format", output: "Формат проверен" }
+    };
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/tasks?")) return { tasks: [task()] };
+        if (url.includes("/test-assistant/proposal?")) {
+            assert.equal(new URLSearchParams(url.split("?")[1]).get("mode"), "documentation");
+            return { proposal: null };
+        }
+        if (url.includes("/test-assistant/files?")) return { sources: [saved.source], documents: ["README.md"], complete: true };
+        if (url.endsWith("/test-assistant/preview")) {
+            const body = JSON.parse(options.body);
+            assert.equal(body.mode, "documentation");
+            assert.deepEqual(body.files, [saved.source, saved.file]);
+            return saved;
+        }
+        return [];
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    const open = f.nodes.taskDocumentation;
+    await open.listeners.click();
+    assert.equal(f.nodes.documentationSourceList.children[0].value, saved.source);
+    assert.equal(f.nodes.documentationTargetList.children[0].value, "README.md");
+    assert.equal(f.nodes.generateTests.disabled, true);
+    f.nodes.documentationSource.value = saved.source;
+    f.nodes.documentationTarget.value = saved.file;
+    f.nodes.documentationTarget.listeners.input();
+    await f.nodes.testAssistantForm.listeners.submit({ preventDefault() {} });
+    assert.deepEqual(f.nodes.testAssistantDiff.children.map((line) => line.children.map((part) => part.textContent)), [
+        ["-", "Старый текст"], ["+", "## Экспорт CSV"]
+    ]);
+    assert.equal(f.nodes.testAssistantDiff.children[1].className, "assistant-diff-line assistant-added");
+    assert.equal(f.nodes.testAssistantCheck.textContent, "Формат Markdown проверен");
+    assert.equal(f.nodes.testAssistantForm.hidden, true);
+    assert.equal(f.nodes.testAssistantDestination.textContent, saved.file);
+    assert.equal(f.nodes.applyTests.disabled, false);
+});
 
 test("sprint workload tracks selected unfinished cards and edited hours without saving", async () => {
     const sprint = {
@@ -131,7 +269,7 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
                 ready: true, estimatedHours: 3, recommendedId: "karina",
                 candidates: [
                     { employeeId: "karina", name: "Карина", capacity: 4, projectedHours: 3, eligible: true },
-                    { employeeId: "sofia", name: "София", eligible: false }
+                    { employeeId: "sofia", name: "София", eligible: false, reasons: ["Часы на спринт не заданы."] }
                 ]
             };
         }
@@ -151,6 +289,8 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.nodes.sprintAssignmentResult.hidden, false);
     assert.equal(f.nodes.sprintAssignmentEmployee.children[0].textContent, "Карина · останется 1 ч");
     assert.equal(f.nodes.sprintAssignmentEmployee.children.length, 1);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, false);
+    assert.equal(f.nodes.sprintAssignmentRejectionList.children[0].textContent, "София — Часы на спринт не заданы.");
     assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
 
     const input = f.nodes.sprintAvailability.children[0].children[0].children[0];
@@ -158,6 +298,7 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     input.listeners.input();
     assert.equal(f.nodes.previewSprintAssignment.disabled, true);
     assert.equal(f.nodes.sprintAssignmentResult.hidden, true);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
     await f.nodes.applySprintAssignment.listeners.click();
     assert.ok(!f.calls.some(({ options }) => options.method === "PATCH"));
 
@@ -168,6 +309,124 @@ test("sprint recommends from saved inputs and waits for an explicit confirmation
     assert.equal(f.nodes.sprintAssignmentStatus.textContent, "Исполнитель назначен.");
     assert.equal(f.nodes.sprintAvailability.children[0].children[1].children[1].textContent, "Остаток 1 ч");
     assert.equal(f.calls.filter(({ options }) => options.method === "PATCH").length, 1);
+});
+
+test("sprint shows API reasons next to each name even when nobody can be assigned", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 3, projectId: projectA.id, name: "Спринт",
+        startDate: "2026-12-01", endDate: "2026-12-07", taskIds: ["ready", "unestimated"], availability: {}
+    };
+    const cards = [task({ id: "ready", estimatedHours: 3 }), task({ id: "unestimated" })];
+    const f = browser(async (url) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url.endsWith("/ready/assignment-preview")) return {
+            ready: true,
+            candidates: [
+                { name: "Карина", eligible: false, reasons: ["Недостаточно свободных часов."] },
+                { name: "София", eligible: false, reasons: ["Не все требуемые компетенции указаны в профиле."] },
+                { name: "Ольга", eligible: false, reasons: ["Не все требуемые компетенции указаны в профиле.", "Часы на спринт не заданы."] }
+            ]
+        };
+        if (url.endsWith("/unestimated/assignment-preview")) return {
+            ready: false,
+            candidates: [{ name: "Карина", eligible: false, reasons: ["Укажите оценку и группы для незавершённой задачи."] }]
+        };
+        return [];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    await f.nodes.previewSprintAssignment.listeners.click();
+
+    assert.equal(f.nodes.sprintAssignmentResult.hidden, true);
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, false);
+    assert.deepEqual(f.nodes.sprintAssignmentRejectionList.children.map((row) => row.textContent), [
+        "Карина — Недостаточно свободных часов.",
+        "София — Не все требуемые компетенции указаны в профиле.",
+        "Ольга — Не все требуемые компетенции указаны в профиле. Часы на спринт не заданы."
+    ]);
+
+    f.nodes.sprintAssignmentTask.value = "unestimated";
+    f.nodes.sprintAssignmentTask.listeners.change();
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
+    await f.nodes.previewSprintAssignment.listeners.click();
+    assert.equal(f.nodes.sprintAssignmentRejections.hidden, true);
+    assert.match(f.nodes.sprintAssignmentStatus.textContent, /Укажите оценку и компетенции/);
+});
+
+test("sprint editor enables the Backlog action as soon as a sprint with cards is saved", async () => {
+    let cards = [task({ id: "a" })];
+    let savedSprint;
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url === "/api/sprints" && options.method === "POST") {
+            savedSprint = { ...JSON.parse(options.body), revision: 0 };
+            assert.deepEqual(savedSprint.taskIds, ["a"]);
+            return { sprint: savedSprint };
+        }
+        if (url === `/api/sprints/${savedSprint?.id}/backlog`) {
+            assert.equal(options.method, "POST");
+            assert.deepEqual(JSON.parse(options.body), { projectId: projectA.id, sprintRevision: 0 });
+            cards = [{ ...cards[0], column: "backlog" }];
+            return { moved: 1, taskIds: ["a"] };
+        }
+        return [];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    f.nodes.sprintName.value = "Новый спринт";
+    f.nodes.sprintStart.value = "2026-12-03";
+    f.nodes.sprintEnd.value = "2026-12-09";
+    const checkbox = f.nodes.sprintCards.children[0].children[0];
+    checkbox.checked = true;
+    checkbox.listeners.change();
+    assert.equal(f.nodes.sprintToBacklog.hidden, true);
+
+    await f.nodes.sprintForm.listeners.submit({ preventDefault() {} });
+    assert.equal(f.nodes.sprintStatus.textContent, "Спринт сохранён.");
+    assert.equal(f.nodes.sprintToBacklog.hidden, false);
+    assert.equal(f.nodes.sprintToBacklog.disabled, false);
+
+    await f.nodes.sprintToBacklog.listeners.click();
+    assert.equal(cards[0].column, "backlog");
+    assert.equal(f.nodes.sprintToBacklog.disabled, true);
+});
+
+test("sprint editor sends saved existing cards to Backlog without saving edits to the sprint", async () => {
+    const sprint = {
+        id: randomUUID(), revision: 3, projectId: projectA.id, name: "Первый спринт",
+        startDate: "2026-12-03", endDate: "2026-12-09", taskIds: ["a"], availability: {}
+    };
+    let cards = [task({ id: "a" }), task({ id: "b" })];
+    const f = browser(async (url, options) => {
+        if (url.startsWith("/api/sprints?")) return { sprints: [sprint] };
+        if (url.startsWith("/api/tasks?")) return { tasks: cards };
+        if (url === `/api/sprints/${sprint.id}/backlog`) {
+            assert.equal(options.method, "POST");
+            assert.deepEqual(JSON.parse(options.body), { projectId: projectA.id, sprintRevision: 3 });
+            cards = [{ ...cards[0], column: "backlog" }, cards[1]];
+            return { moved: 1, taskIds: ["a"] };
+        }
+        return [];
+    });
+    await tick();
+    await f.nodes.openSprints.listeners.click();
+    const button = f.nodes.sprintToBacklog;
+    const checkbox = f.nodes.sprintCards.children[0].children[0];
+    assert.equal(button.hidden, false);
+    assert.equal(button.disabled, false);
+    checkbox.checked = false;
+    checkbox.listeners.change();
+    assert.equal(button.disabled, true);
+    checkbox.checked = true;
+    checkbox.listeners.change();
+    f.nodes.sprintName.value = "Несохранённое название";
+    await button.listeners.click();
+    assert.equal(f.nodes.sprintName.value, "Несохранённое название");
+    assert.match(f.nodes.sprintStatus.textContent, /Перемещено карточек — 1/);
+    assert.equal(button.disabled, true);
+    assert.equal(cards[1].column, "todo");
 });
 
 test("sprint draft saves only after review, refreshes stale loads and retries the same write", async () => {
@@ -713,9 +972,21 @@ test("confirmed task editor saves title, description and a changed assignee", as
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    const edit = f.nodes.taskDialogContent.children.find((node) => node.textContent === "Редактировать карточку");
-    assert.ok(edit);
+    const edit = f.nodes.editTask;
+    assert.equal(f.nodes.taskActions.hidden, false);
+    assert.equal(edit.hidden, false);
+    assert.equal(f.nodes.taskTests.hidden, false);
+    assert.equal(f.nodes.taskDocumentation.hidden, false);
+    f.nodes.taskActions.open = true;
+    let prevented = false;
+    f.nodes.taskDialog.listeners.cancel({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(f.nodes.taskActions.open, false);
+    assert.equal(f.nodes.taskDialog.open, true);
+    f.nodes.taskActions.open = true;
     edit.listeners.click();
+    assert.equal(f.nodes.taskActions.hidden, true);
+    assert.equal(f.nodes.taskActions.open, false);
 
     const details = f.nodes.taskDialogContent.children.find((node) => node.className === "task-details");
     const title = details.children.find((node) => node.tag === "label" && node.textContent === "Название").children[0];
@@ -730,6 +1001,7 @@ test("confirmed task editor saves title, description and a changed assignee", as
     const save = details.children.find((node) => node.className === "task-edit-actions").children[0];
     await save.listeners.click();
 
+    assert.equal(f.nodes.taskActions.hidden, false);
     assert.equal(mutation.url, "/api/tasks/task-1");
     assert.deepEqual(mutation.body, { title: "Переименованная задача", description: "Обновлённое описание", assigneeId: "sofia", expectedRevision: 0 });
     assert.equal(f.nodes.taskDialogTitle.textContent, "Переименованная задача");
@@ -771,6 +1043,84 @@ test("grilling sends answers to clarify, replaces the current round and keeps co
     nodes = descendants(f.nodes.taskDialogContent);
     assert.equal(nodes.find((node) => node.dataset.editor === "answers").value, "");
     assert.ok(nodes.some((node) => node.textContent === "Следующий вопрос?"));
+});
+
+test("after a lost clarification response the open dialog resumes the saved round without resending answers", async () => {
+    const answerText = "Название, дата и статус выполнения";
+    const draft = task({ branch: null, grillingVersion: 1, grillingRounds: 0, draftRevision: 1, state: "clarification_required", questions: ["Какие поля выгружать в CSV?"] });
+    const saved = { ...draft, state: "generating", draftRevision: 2, grillingRounds: 1, questions: [],
+        clarifications: [{ question: draft.questions[0], answer: answerText, round: 1 }] };
+    const ready = { ...saved, state: "draft_ready", grillingReady: true, description: answerText };
+    let submitted = false;
+    let readsAfterFailure = 0;
+    const f = browser(async (url) => {
+        if (url.endsWith("/clarify")) { submitted = true; throw new Error("Соединение прервано"); }
+        if (!url.startsWith("/api/tasks?")) return [];
+        if (!submitted) return { tasks: [draft] };
+        if (readsAfterFailure++ === 0) return { tasks: [saved] };
+        assert.match(f.nodes.feedback.textContent, /Ответы сохранены/u);
+        return { tasks: [ready] };
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    const nodes = descendants(f.nodes.taskDialogContent);
+    const answer = nodes.find((node) => node.dataset.editor === "answers");
+    answer.value = answerText;
+    answer.listeners.input();
+    await nodes.find((node) => node.className === "confirm-task").listeners.click();
+    assert.equal(readsAfterFailure, 2);
+    assert.equal(f.calls.filter((call) => call.url.endsWith("/clarify")).length, 1);
+    assert.equal(f.nodes.taskDialogTitle.textContent, "Проверьте информацию о задаче");
+    assert.equal(descendants(f.nodes.taskDialogContent).find((node) => node.dataset.editor === "description").value, answerText);
+});
+
+test("if the lost clarification was not saved the typed answer remains editable", async () => {
+    const draft = task({ branch: null, grillingVersion: 1, grillingRounds: 0, draftRevision: 1, state: "clarification_required", questions: ["Какие поля выгружать в CSV?"] });
+    const f = browser(async (url) => {
+        if (url.endsWith("/clarify")) throw new Error("Соединение прервано");
+        return url.startsWith("/api/tasks?") ? { tasks: [draft] } : [];
+    });
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    let nodes = descendants(f.nodes.taskDialogContent);
+    const answer = nodes.find((node) => node.dataset.editor === "answers");
+    answer.value = "Название и дата";
+    answer.listeners.input();
+    await nodes.find((node) => node.className === "confirm-task").listeners.click();
+    nodes = descendants(f.nodes.taskDialogContent);
+    const restored = nodes.find((node) => node.dataset.editor === "answers");
+    assert.equal(restored.value, "Название и дата");
+    assert.equal(restored.disabled, false);
+    assert.equal(f.calls.filter((call) => call.url.endsWith("/clarify")).length, 1);
+});
+
+test("checking generation in the open interview shows the new title and description at the same revision", async () => {
+    const generating = task({ branch: null, grillingVersion: 1, grillingRounds: 1, draftRevision: 3,
+        state: "generating", title: "Черновик CSV", description: "Уточнить список полей.", questions: [],
+        clarifications: [{ question: "Какие поля выгружать?", answer: "Название и дата", round: 1 }] });
+    const ready = { ...generating, state: "draft_ready", grillingReady: true,
+        title: "Экспорт привычек в CSV", description: "Поля: название и дата." };
+    let taskFromServer = generating;
+    const f = browser(async (url) => url.startsWith("/api/tasks?") ? { tasks: [taskFromServer] } : []);
+    const dialogNodes = () => descendants(f.nodes.taskDialogContent);
+    const field = (name) => dialogNodes().find((node) => node.dataset.editor === name);
+    await tick();
+    f.nodes.todo.children[0].children[0].listeners.click();
+    dialogNodes().find((node) => node.className === "interview-back").listeners.click();
+    assert.equal(field("answers").value, "Название и дата");
+    dialogNodes().find((node) => node.className === "confirm-task").listeners.click();
+
+    taskFromServer = ready;
+    await dialogNodes().find((node) => node.textContent === "Проверить состояние").listeners.click();
+    assert.equal(f.nodes.taskDialogTitle.textContent, "Проверьте информацию о задаче");
+    assert.equal(field("title").value, ready.title);
+    assert.equal(field("description").value, ready.description);
+
+    field("description").value = "Ручная правка пользователя";
+    field("description").listeners.input();
+    dialogNodes().find((node) => node.className === "interview-back").listeners.click();
+    dialogNodes().find((node) => node.className === "confirm-task").listeners.click();
+    assert.equal(field("description").value, "Ручная правка пользователя");
 });
 
 test("interview validates a batch, retains its draft and browses submitted rounds read-only", async () => {
@@ -857,7 +1207,7 @@ test("stale editor preserves typed text until explicitly loading the latest card
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const title = nodes.find((node) => node.tag === "label" && node.textContent === "Название").children[0];
     title.value = "Несохранённый текст Софии";
@@ -868,7 +1218,7 @@ test("stale editor preserves typed text until explicitly loading the latest card
     assert.equal(nodes.find((node) => node.textContent === "Сохранить изменения").disabled, true);
     await nodes.find((node) => node.textContent === "Загрузить свежую версию").listeners.click();
     assert.equal(f.nodes.taskDialogTitle.textContent, "Сохранённая правка Карины");
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     assert.equal(descendants(f.nodes.taskDialogContent).find((node) => node.tag === "label" && node.textContent === "Название").children[0].value, "Сохранённая правка Карины");
 });
 
@@ -886,7 +1236,7 @@ test("planning editor previews without mutation and saves only after an explicit
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const hours = nodes.find((node) => node.tag === "label" && node.textContent === "Плановая оценка, ч.").children[0];
     hours.value = "3";
@@ -926,7 +1276,7 @@ test("planning preview arriving after requirements change cannot populate stale 
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const pending = nodes.find((node) => node.textContent === "Подобрать исполнителя").listeners.click();
     await tick();
@@ -971,7 +1321,7 @@ test("work mark editor requires a reason, retains failed input and resets commen
     });
     await tick();
     f.nodes.todo.children[0].children[0].listeners.click();
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     let nodes = descendants(f.nodes.taskDialogContent);
     const label = nodes.find((node) => node.tag === "label" && node.textContent === "Комментарий к отметке *");
     const comment = label.children[0];
@@ -1009,7 +1359,7 @@ test("kanban and card details hide an empty work mark but the editor can clear i
     assert.equal(descendants(f.nodes.todo).some((node) => node.className?.includes("task-work-status")), false);
     f.nodes.todo.children[0].children[0].listeners.click();
     assert.equal(descendants(f.nodes.taskDialogContent).some((node) => node.className?.includes("task-work-status")), false);
-    descendants(f.nodes.taskDialogContent).find((node) => node.textContent === "Редактировать карточку").listeners.click();
+    f.nodes.editTask.listeners.click();
     const select = descendants(f.nodes.taskDialogContent).find((node) => node.tag === "label" && node.textContent === "Отметка исполнителя").children[0];
     assert.ok(select.children.some((option) => option.value === "none" && option.textContent === "Не выбрана"));
 });

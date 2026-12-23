@@ -131,8 +131,66 @@
 .task-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .task-dialog-header h2 { min-width: 0; margin: 0; font-size: 20px; line-height: 1.4; overflow-wrap: anywhere; }
 #taskDialog button { border: 1px solid var(--rose-border); border-radius: 6px; padding: 9px 12px; background: var(--surface); color: #79525c; cursor: pointer; }
-#closeTaskDialog { flex-shrink: 0; }
-.task-header-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+.task-header-actions { position: relative; display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
+#taskDialog .task-header-control {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 102px;
+    min-block-size: 36px;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--rose-border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: #79525c;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+}
+#taskDialog .task-header-control:hover { background: var(--accent-soft); }
+.task-card-menu summary { gap: 8px; list-style: none; }
+.task-card-menu summary::-webkit-details-marker { display: none; }
+.task-card-menu summary::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
+}
+.task-card-menu[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.task-action-list {
+    position: absolute;
+    z-index: 3;
+    inset-block-start: calc(100% + 6px);
+    inset-inline-end: 0;
+    width: min(230px, calc(100vw - 72px));
+    padding: 5px;
+    border: 1px solid var(--rose-border);
+    border-radius: 9px;
+    background: var(--surface-white);
+    box-shadow: 0 8px 24px rgb(52 27 37 / 14%);
+}
+#taskDialog .task-action-list button {
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.45;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#taskDialog .task-action-list button:hover:not(:disabled) { background: var(--accent-soft); }
+#taskDialog .task-action-list button:disabled { opacity: .5; cursor: default; }
+#taskDialog .task-action-list #editTask { color: #742b46; }
+#taskDialog .task-action-list #archiveTask { color: #8a6570; }
 #taskArchiveStatus { font-size: 13px; overflow-wrap: anywhere; }
 #taskArchiveStatus:empty { display: none; }
 #taskArchiveList { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
@@ -168,7 +226,7 @@
 #taskDialog .confirm-task { background: var(--accent); border-color: var(--accent); color: white; margin: 8px 0; }
 .task-edit-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 
-#decompositionDialog, #sprintDialog, #sprintPlanDialog {
+#decompositionDialog, #sprintDialog, #sprintPlanDialog, #testAssistantDialog {
     width: min(690px, calc(100% - 24px));
     max-height: calc(100dvh - 24px);
     padding: clamp(14px, 4vw, 24px);
@@ -178,13 +236,132 @@
     background: var(--surface-white);
     color: var(--text);
 }
-#decompositionDialog::backdrop, #sprintDialog::backdrop, #sprintPlanDialog::backdrop { background: rgb(40 14 23 / 38%); }
-#decompositionDialog .task-dialog-header, #sprintDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header { flex-direction: row; align-items: center; margin-bottom: 12px; }
+#decompositionDialog::backdrop, #sprintDialog::backdrop, #sprintPlanDialog::backdrop, #testAssistantDialog::backdrop { background: rgb(40 14 23 / 38%); }
+#decompositionDialog .task-dialog-header, #sprintDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header, #testAssistantDialog .task-dialog-header { flex-direction: row; align-items: center; margin-bottom: 12px; }
+#decompositionDialog, #sprintPlanDialog {
+    box-sizing: border-box;
+    width: min(690px, calc(100vw - 24px));
+    max-width: calc(100% - 24px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+}
+#decompositionDialog .draft-field > :is(input, textarea),
+#sprintPlanDialog select { box-sizing: border-box; max-width: 100%; }
+#decompositionDialog .btn, #sprintPlanDialog .btn { max-width: 100%; white-space: normal; }
+#closeSprintPlan { flex-shrink: 0; }
+@media (max-width: 480px) {
+    #decompositionDialog .task-dialog-header, #sprintPlanDialog .task-dialog-header { gap: 8px; }
+    #decompositionDialog .draft-field > :is(input, textarea),
+    #sprintPlanDialog select { font-size: 16px; }
+}
+#testAssistantDialog {
+    box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+#testAssistantDialog .task-dialog-header {
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 20px;
+}
+#closeTestAssistant { flex-shrink: 0; }
+.assistant-fields {
+    min-width: 0;
+    margin: 0 0 18px;
+    padding: 0;
+    border: 0;
+}
+.assistant-fields label {
+    display: block;
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+}
+.assistant-fields input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--rose-border);
+    border-radius: 8px;
+    background: #fffdfc;
+    color: var(--text);
+    font: 13px/1.5 ui-monospace, monospace;
+}
+.assistant-fields p, #testAssistantStatus, .assistant-branch {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.assistant-fields p { margin: 6px 0 16px; }
+.assistant-fields p:last-child { margin-bottom: 0; }
+#testAssistantStatus:empty, .assistant-destination:empty { display: none; }
+.assistant-result {
+    margin-bottom: 18px;
+    padding: 12px 14px;
+    border: 1px solid var(--rose-border);
+    border-radius: 8px;
+    background: #fbf8f6;
+}
+.assistant-result h3, .assistant-changes h3 {
+    margin: 0 0 6px;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.assistant-result h3[data-state="passed"] { color: #295e49; }
+.assistant-result h3[data-state="failed"], .assistant-result h3[data-state="timeout"] { color: #a1243d; }
+.assistant-result p {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.assistant-destination {
+    margin: 0;
+    color: var(--accent);
+    font: 600 13px/1.5 ui-monospace, monospace;
+    overflow-wrap: anywhere;
+}
+.assistant-branch { margin: 2px 0 10px; }
+.assistant-diff {
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0;
+    padding: 8px 0;
+    border: 1px solid var(--rose-border);
+    border-radius: 8px;
+    background: #fffdfc;
+    font: 12px/1.55 ui-monospace, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.assistant-diff-line {
+    display: grid;
+    grid-template-columns: 1em minmax(0, 1fr);
+    gap: 6px;
+    min-height: 1.55em;
+    padding: 1px 12px;
+}
+.assistant-diff-line code { min-width: 0; font: inherit; }
+.assistant-diff-line > span { opacity: .8; }
+.assistant-diff .assistant-added { background: #eef6f0; color: #244c36; }
+.assistant-diff .assistant-removed { background: #fbefef; color: #772c40; }
+.assistant-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 16px;
+}
 #closeDecomposition, #closeSprints { flex-shrink: 0; }
 #decompositionStatus, #decompositionNote { font-size: 12px; line-height: 1.55; }
 #decompositionStatus:empty { display: none; }
 #decompositionEditor { min-width: 0; border: 0; padding: 0; margin: 14px 0 0; }
-#decompositionList { display: grid; gap: 8px; margin-bottom: 10px; }
+#decompositionList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 10px; }
 #decompositionList:empty { display: none; }
 .subtask-editor { border: 1px solid var(--rose-border); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
 .subtask-editor summary { font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -199,9 +376,13 @@
 .sprint-dates .draft-field { margin: 0 0 16px; }
 .sprint-card-group { min-width: 0; margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--rose-border); border-radius: 8px; font-size: 13px; }
 #sprintCards, #sprintAvailability { max-height: 210px; overflow: auto; }
+#sprintToBacklog { max-width: 100%; margin-top: 8px; white-space: normal; }
 .sprint-card { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; overflow-wrap: anywhere; }
 .sprint-card input { flex-shrink: 0; margin-top: 2px; }
 .sprint-hours-hint { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+#sprintAssignmentRejections { margin-top: 12px; }
+#sprintAssignmentRejectionList { margin: 0; padding-inline-start: 20px; line-height: 1.5; overflow-wrap: anywhere; }
+#sprintAssignmentRejectionList li + li { margin-top: 4px; }
 .sprint-hours { padding: 6px 2px; overflow-wrap: anywhere; }
 .sprint-hours + .sprint-hours { border-top: 1px solid var(--rose-border); }
 .sprint-hours-field.draft-field { display: grid; grid-template-columns: minmax(0, 1fr) 76px; align-items: center; gap: 8px; margin: 0; }

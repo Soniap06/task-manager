@@ -18,24 +18,29 @@ class Element {
     set innerHTML(value) { throw new Error(`Unsafe HTML: ${value}`); }
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-function ui(handler = async () => ({})) {
+function ui(handler = async () => ({}), { pathname = "/team", auth = {} } = {}) {
     const body = new Element("body");
-    const ids = Object.fromEntries(["content", "pageTitle", "menuToggle", "navMenu", "logoutLink", "loginLink"].map((id) => [id, new Element("div")]));
+    const ids = Object.fromEntries(["content", "pageTitle", "menuToggle", "navMenu", "logoutLink", "loginLink", "projectsLink"].map((id) => [id, new Element("div")]));
     const queries = { ".project-chip": new Element("span"), ".top-user": new Element("span") };
     const calls = [];
+    const navigation = [];
+    const storage = new Map();
+    const window = new Element("window");
     const context = vm.createContext({
         document: { body, getElementById: (id) => ids[id], querySelector: (key) => queries[key], createElement: (tag) => new Element(tag) },
-        location: { pathname: "/team", search: "", assign() {} }, URLSearchParams, AbortSignal, URL,
+        location: { pathname, search: "", assign() {}, replace: (target) => navigation.push(target) }, URLSearchParams, AbortSignal, URL,
+        window, localStorage: { setItem: (key, value) => storage.set(key, value) },
         EmployeeOptions: require("../public/js/employee-options"),
         sessionStorage: { getItem() { return ""; } },
         fetch: async (url, options) => {
             calls.push({ url, ...options });
-            let result = url === "/api/auth/status" ? {} : url === "/api/projects" ? { projects: [] } : await handler(url, options);
+            let result = url === "/api/auth/status" ? auth : url === "/api/projects" ? { projects: [] } : await handler(url, options);
             return { ok: !result.__status, status: result.__status || 200, json: async () => result };
         }
     });
+    vm.runInContext(fs.readFileSync(require.resolve("../public/js/workspace-session.js"), "utf8"), context);
     vm.runInContext(fs.readFileSync(require.resolve("../public/js/app.js"), "utf8"), context);
-    return { context, body, ids, calls, open(employee, saved = () => {}) {
+    return { context, body, ids, calls, navigation, storage, window, open(employee, saved = () => {}) {
         context.editing = employee;
         context.saved = saved;
         vm.runInContext("employeeEditor(editing, saved, { focus() {} })", context);
@@ -45,6 +50,36 @@ function ui(handler = async () => ({})) {
     } };
 }
 const employee = { id: "karina", name: "Карина", role: "Developer", executor_type: "human", stack: ["Node.js"], capacity: 4, avatar_url: null };
+
+test("workspace menus hide projects for an employee assigned to one board", async () => {
+    const html = fs.readFileSync(require.resolve("../public/index.html"), "utf8");
+    assert.match(html, /id="projectsLink" hidden/);
+
+    for (const pathname of ["/team", "/events", "/profile"]) {
+        const owner = ui(async () => [], { pathname, auth: { authenticated: true, username: "team" } });
+        const assigned = ui(async () => [], { pathname, auth: {
+            authenticated: true, username: "employee", teamEmployeeId: employee.id,
+            teamProjectId: "00000000-0000-4000-8000-000000000001"
+        } });
+        await tick();
+        assert.equal(owner.ids.projectsLink.hidden, false, pathname);
+        assert.equal(assigned.ids.projectsLink.hidden, true, pathname);
+    }
+});
+
+test("signing out conceals the current page and alerts the other workspace tabs", async () => {
+    for (const pathname of ["/team", "/events", "/profile"]) {
+        const f = ui(async (url) => url === "/api/auth/logout" ? { ok: true } : [], {
+            pathname, auth: { enabled: true, authenticated: true, username: "team" }
+        });
+        await tick();
+        await f.ids.logoutLink.onclick();
+        assert.ok(f.calls.some(({ url, method }) => url === "/api/auth/logout" && method === "POST"));
+        assert.ok(f.storage.get("task-manager.logout.v1"), pathname);
+        assert.equal(f.body.hidden, true, pathname);
+        assert.deepEqual(f.navigation, ["/login"], pathname);
+    }
+});
 
 test("employee create normalizes input, prevents duplicate submit and renders safe text", async () => {
     let release;

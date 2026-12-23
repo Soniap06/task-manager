@@ -154,6 +154,42 @@ test("HTTP: optional auth protects all project APIs, rejects forged cookies and 
     assert.equal(f.github.creates, 0);
 });
 
+test("HTTP: every workspace link redirects to login before rendering without a session", async (t) => {
+    const f = await start(t, { auth: { username: "team", password: "test-password", secret: "s".repeat(32) } });
+    const routes = ["/", "/index.html", "/projects.html", "/team", "/events", "/profile"];
+    const page = (route, cookie) => fetch(f.origin + route, {
+        redirect: "manual", headers: cookie ? { Cookie: cookie } : {}
+    });
+    const auth = (action, body, cookie) => fetch(f.origin + "/api/auth/" + action, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
+        body: JSON.stringify(body)
+    });
+    const assertRedirect = async (response) => {
+        assert.equal(response.status, 303);
+        assert.equal(response.headers.get("location"), "/login");
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.equal(await response.text(), "");
+    };
+
+    const signedIn = await auth("login", { username: "team", password: "test-password" });
+    const cookie = signedIn.headers.get("set-cookie").split(";")[0];
+    for (const route of routes) {
+        await assertRedirect(await page(route));
+        await assertRedirect(await page(route + "?projectId=" + f.project.id, "tm_session=invalid"));
+        assert.equal((await page(route, cookie)).status, 200, route);
+    }
+    const signedOut = await auth("logout", {}, cookie);
+    assert.match(signedOut.headers.get("set-cookie"), /Max-Age=0/);
+    const expired = signedOut.headers.get("set-cookie").split(";")[0];
+    for (const route of routes) {
+        await assertRedirect(await page(route, expired));
+    }
+    for (const route of ["/login", "/js/workspace-session.js", "/css/style.css"]) {
+        assert.equal((await page(route)).status, 200, route);
+    }
+});
+
 test("HTTP: partially configured auth fails closed while health and login pages remain available", async (t) => {
     const f = await start(t, { auth: { username: "sofia" } });
     assert.equal((await fetch(f.origin + "/api/projects")).status, 503);

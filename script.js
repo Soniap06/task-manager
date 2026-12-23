@@ -8,6 +8,8 @@ const feedback = byId("feedback");
 const columns = ["backlog", "todo", "progress", "review", "done"];
 const columnNames = { backlog: "Backlog", todo: "To Do", progress: "In Progress", review: "Review", done: "Done" };
 const archiveDialog = byId("taskArchiveDialog");
+const taskActions = byId("taskActions");
+const taskActionsTrigger = byId("taskActionsTrigger");
 const branchPrefixes = { feature: "feat", fix: "fix", tests: "test", docs: "docs" };
 const taskTypeLabels = { feature: "Новая функция", fix: "Исправление", tests: "Тесты", docs: "Документация" };
 const draftPrefix = "task-manager.pending-create.v2:";
@@ -15,6 +17,7 @@ const stateLabels = { backlog_ready: "Карточка сохранена", draf
 let configured = false;
 let busy = false;
 let projects = [];
+let teamProjectId;
 let activeProjectId = "";
 let boardTasks = [];
 let boardVersion = 0;
@@ -49,18 +52,20 @@ function element(tag, className, text) {
 
 async function api(url, options = {}) {
     let response;
-    const decomposition = url === "/api/ai/decompose";
+    const loadingProposal = url.includes("/test-assistant/proposal?");
+    const aiPreview = loadingProposal || url === "/api/ai/decompose" || url.endsWith("/test-assistant/preview");
     // One draft call (configured up to 600s), optional naming (up to 45s), and repository checks.
-    const generating = options.method === "POST" && (url === "/api/tasks" || decomposition || /\/(?:clarify|branch\/retry|review\/retry)$/.test(url));
+    const generating = loadingProposal || (options.method === "POST" &&
+        (url === "/api/tasks" || aiPreview || /\/(?:clarify|branch\/retry|review\/retry)$/.test(url)));
     try {
-        response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(generating ? 720_000 : 240_000) });
-    } catch { throw new Error(decomposition ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."); }
+        response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: options.signal || AbortSignal.timeout(generating ? 720_000 : 240_000) });
+    } catch { throw Object.assign(new Error(aiPreview ? "Нет ответа сервера. Попробуйте ещё раз." : "Нет ответа сервера. Обновите доску перед повтором: операция могла завершиться."), { code: "response_unavailable" }); }
+    if (response.status === 401) WorkspaceSession.redirectToLogin();
     let data;
-    try { data = await response.json(); } catch { throw new Error(decomposition ? "Сервер вернул непонятный ответ. Попробуйте ещё раз." : "Сервер вернул непонятный ответ. Обновите доску."); }
-    if (response.status === 401) location.assign("/login");
+    try { data = await response.json(); } catch { throw Object.assign(new Error(aiPreview ? "Сервер вернул непонятный ответ. Попробуйте ещё раз." : "Сервер вернул непонятный ответ. Обновите доску."), { code: "response_unavailable" }); }
     if (!response.ok) {
         const error = new Error(data.error?.message || `Ошибка HTTP ${response.status}`);
-        error.code = data.error?.code;
+        error.code = data.error?.code || ([502, 503, 504].includes(response.status) ? "response_unavailable" : undefined);
         throw error;
     }
     return data;
@@ -118,7 +123,7 @@ function updateControls() {
     byId("openTaskArchive").disabled = busy || !activeProjectId;
     toggleTaskComposer.disabled = !project || project.archived;
     addTaskButton.textContent = busy ? "Подготавливаем карточку…" : "Подготовить карточку";
-    byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : "Выберите проект на странице «Проекты», чтобы начать работу.";
+    byId("projectInfo").textContent = activeProjectId === "legacy" ? "Архив прежних задач без подтверждённой привязки. Внешние операции отключены." : project ? `${project.fullName}${project.archived ? " · проект отключён" : ""}` : teamProjectId ? "Назначенный проект недоступен. Обратитесь к владельцу доски." : "Выберите проект на странице «Проекты», чтобы начать работу.";
     renderBoard();
 }
 
@@ -167,7 +172,11 @@ async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
     configured = status.configured;
     projects = data.projects;
-    connectionStatus.textContent = configured ? "" : "Создание задач недоступно. Проверьте подключение на странице «Проекты».";
+    teamProjectId = status.teamProjectId;
+    byId("projectsLink").hidden = Boolean(teamProjectId);
+    connectionStatus.textContent = configured ? "" : teamProjectId
+        ? "Создание задач недоступно. Обратитесь к владельцу доски."
+        : "Создание задач недоступно. Проверьте подключение на странице «Проекты».";
     let saved = "";
     try { saved = sessionStorage.getItem("task-manager.active-project.v1") || ""; } catch { /* Необязательная настройка. */ }
     const requested = preferredId || activeProjectId || new URLSearchParams(location.search).get("projectId") || saved;
@@ -294,6 +303,35 @@ async function changeTaskArchive(task, archived) {
     }
 }
 
+async function recoverClarification(task, answers) {
+    const round = (task.grillingRounds || 0) + 1;
+    const route = `/api/tasks?projectId=${encodeURIComponent(task.projectId)}`;
+    const deadline = Date.now() + 720_000;
+    let accepted = null;
+    let readFailures = 0;
+    while (activeProjectId === task.projectId && Date.now() < deadline) {
+        try {
+            const { tasks } = await api(route, { signal: AbortSignal.timeout(10_000) });
+            const current = tasks.find((item) => item.id === task.id);
+            const submitted = current?.clarifications?.filter((item) => item.round === round) || [];
+            if (submitted.length !== answers.length || !answers.every((answer, index) => submitted[index].answer === answer.trim())) return null;
+            if (current.state !== "generating") return current;
+            if (!accepted) {
+                boardTasks = boardTasks.map((item) => item.id === task.id ? current : item);
+                feedback.textContent = "Ответы сохранены. Готовим следующий шаг…";
+                updateControls();
+            }
+            accepted = current;
+            readFailures = 0;
+        } catch {
+            if (++readFailures === 3) break;
+        }
+        if (openTaskId !== task.id || !byId("taskDialog").open) break;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+    return accepted;
+}
+
 async function updateTask(task, action, body = {}) {
     if (busy) return;
     busy = true;
@@ -304,11 +342,18 @@ async function updateTask(task, action, body = {}) {
     else if (action === "review/retry") feedback.textContent = "Повторно проверяем текущие изменения PR…";
     updateControls();
     try {
-        const { task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) });
+        let result;
+        try {
+            ({ task: result } = await api(`/api/tasks/${task.id}/${action}`, { method: "POST", body: JSON.stringify(body) }));
+        } catch (error) {
+            if (action !== "clarify" || error.code !== "response_unavailable") throw error;
+            result = await recoverClarification(task, body.answers);
+            if (!result) throw error;
+        }
         taskActionErrors.delete(task.id);
         if (action === "branch/retry" && !result.branch) editorDrafts.delete(task.id);
         if (activeProjectId === task.projectId) boardTasks = boardTasks.map((item) => item.id === task.id ? result : item);
-        feedback.textContent = result.error?.message || `${task.repository}: задача обновлена.`;
+        feedback.textContent = result.error?.message || (result.state === "generating" ? "Ответы сохранены. Готовим следующий шаг…" : `${task.repository}: задача обновлена.`);
     } catch (error) { taskActionErrors.set(task.id, error.message); showError(error); }
     finally { busy = false; updateControls(); }
 }
@@ -412,11 +457,18 @@ function renderTaskDetails() {
     const task = boardTasks.find((item) => item.id === openTaskId);
     if (!task) { byId("taskDialog").close(); return; }
     const editingConfirmed = confirmedEditorDrafts.has(task.id);
+    const interviewing = Boolean(task.grillingVersion && !task.branch);
+    const assistantAvailable = Boolean(task.projectId && task.branch && task.state === "branch_created");
+    const actionsDisabled = busy || currentProject()?.archived === true;
+    taskActions.hidden = editingConfirmed;
+    if (editingConfirmed) taskActions.open = false;
+    byId("editTask").hidden = interviewing || (!task.branch && !task.confirmedAt) || Boolean(task.legacyUnlinked);
+    byId("taskTests").hidden = byId("taskDocumentation").hidden = !assistantAvailable;
+    byId("editTask").disabled = byId("taskTests").disabled = byId("taskDocumentation").disabled = actionsDisabled;
     byId("archiveTask").disabled = busy || editingConfirmed;
     byId("taskDialogTitle").textContent = task.title;
     const content = byId("taskDialogContent");
     content.replaceChildren();
-    const interviewing = Boolean(task.grillingVersion && !task.branch);
     byId("taskDialog").className = interviewing ? "interview-dialog" : "";
     appendWorkStatus(content, task);
     if (!editingConfirmed && TaskWorkStatuses[task.workStatus]?.comment && task.workStatusComment) {
@@ -522,16 +574,6 @@ function renderTaskDetails() {
         details.appendChild(list);
     }
     content.appendChild(details);
-    if ((task.branch || task.confirmedAt) && !task.legacyUnlinked && !editingConfirmed) {
-        const edit = element("button", "", "Редактировать карточку");
-        edit.disabled = busy || currentProject()?.archived === true;
-        edit.addEventListener("click", () => {
-            confirmedEditorDrafts.set(task.id, { title: task.title, description: task.description || "", assigneeId: task.assigneeId || "", workStatus: task.workStatus || "none", workStatusComment: task.workStatusComment || "", estimatedHours: task.estimatedHours ?? null, requiredGroups: task.requiredGroups || [], requiredTechnologies: task.requiredTechnologies || [], expectedRevision: task.editRevision || 0 });
-            taskActionErrors.delete(task.id);
-            renderTaskDetails();
-        });
-        content.appendChild(edit);
-    }
     if (task.confirmedAt && !task.branch) {
         const create = element("button", "", "Создать ветку в GitHub");
         create.type = "button";
@@ -567,11 +609,14 @@ function renderInterview(task, container) {
     const history = page < current;
     const asking = !history && task.state === "clarification_required";
     const final = !history && task.grillingReady && task.state === "draft_ready";
-    const { saved, persist } = interviewDraft(task);
+    const generating = !history && task.state === "generating";
+    const draft = asking ? interviewDraft(task) : null;
     byId("taskDialogTitle").textContent = final ? "Проверьте информацию о задаче" : `Уточнение задачи · Раунд ${page + 1}`;
     const intro = element("div", "interview-intro");
     if (history || asking) intro.appendChild(element("p", "interview-task", task.title));
-    appendOriginalRequest(intro, task.input, ...(history || asking ? [task.title] : [saved.title, saved.description]));
+    const edited = editorDrafts.get(task.id);
+    const fields = edited?.draftRevision === task.draftRevision ? edited : task;
+    appendOriginalRequest(intro, task.input, ...(history || asking ? [task.title] : [fields.title, fields.description]));
     intro.appendChild(element("p", "interview-hint", history ? "Отправленный раунд · ответы доступны только для просмотра" : final ? "Проверьте название и описание перед созданием ветки." : "Зададим только необходимые уточнения — до 30 вопросов. Если задача ясна, перейдём к проверке карточки."));
     if (!history && current === 0 && !final) intro.appendChild(element("p", "interview-notice", "Проверьте ответы перед отправкой. После отправки раунда изменить их будет нельзя."));
     container.appendChild(intro);
@@ -582,7 +627,7 @@ function renderInterview(task, container) {
     const inputs = [];
     let editorAction;
     if (history || asking) {
-        const questions = history ? (task.clarifications || []).filter((item) => item.round === page + 1) : task.questions.map((question, index) => ({ question, answer: saved.answers[index] || "" }));
+        const questions = history ? (task.clarifications || []).filter((item) => item.round === page + 1) : task.questions.map((question, index) => ({ question, answer: draft.saved.answers[index] || "" }));
         const grid = element("div", "interview-questions");
         questions.forEach((item, index) => {
             const label = element("label", "interview-question");
@@ -596,12 +641,16 @@ function renderInterview(task, container) {
             input.readOnly = history;
             input.disabled = busy;
             input.dataset.editor = "answers";
-            if (!history) input.addEventListener("input", () => { saved.answers[index] = input.value; input.setAttribute("aria-invalid", "false"); persist(); });
+            if (!history) input.addEventListener("input", () => { draft.saved.answers[index] = input.value; input.setAttribute("aria-invalid", "false"); draft.persist(); });
             label.appendChild(input);
             grid.appendChild(label);
             inputs.push(input);
         });
         body.appendChild(grid);
+    } else if (generating) {
+        const progress = element("p", "interview-hint", current ? "Ответы сохранены. ИИ готовит следующий шаг…" : "ИИ готовит черновик…");
+        progress.setAttribute("role", "status");
+        body.appendChild(progress);
     } else {
         editorAction = renderDraftEditor(task, body, false);
     }
@@ -623,11 +672,16 @@ function renderInterview(task, container) {
                 empty[0].focus();
                 return;
             }
-            return updateTask(task, "clarify", { title: saved.title, description: saved.description, answers: inputs.map((input) => input.value), draftRevision: task.draftRevision });
+            return updateTask(task, "clarify", { title: draft.saved.title, description: draft.saved.description, answers: inputs.map((input) => input.value), draftRevision: task.draftRevision });
         });
         footer.appendChild(next);
     }
     if (!asking && !history) {
+        if (generating && !busy) {
+            const refresh = element("button", "interview-retry", "Проверить состояние");
+            refresh.addEventListener("click", () => refreshBoard().catch(showError));
+            footer.appendChild(refresh);
+        }
         if (task.state === "generation_error") {
             const retry = element("button", "interview-retry", "Повторить с ИИ");
             retry.disabled = busy || currentProject()?.archived;
@@ -918,6 +972,16 @@ function renderConfirmedEditor(task, container) {
 }
 
 byId("closeTaskDialog").addEventListener("click", () => byId("taskDialog").close());
+byId("taskDialog").addEventListener("click", (event) => {
+    if (taskActions.open && !taskActions.contains(event.target)) taskActions.open = false;
+});
+byId("taskDialog").addEventListener("cancel", (event) => {
+    if (!taskActions.open) return;
+    event.preventDefault();
+    taskActions.open = false;
+    taskActionsTrigger.focus();
+});
+byId("taskDialog").addEventListener("close", () => { taskActions.open = false; });
 const openSprintPlan = setupSprintPlan({
     byId, api, element, currentProject,
     onSaved(projectId, count) {
@@ -931,6 +995,7 @@ const openSprintPlan = setupSprintPlan({
 });
 setupTaskDecomposition({ byId, api, element, currentProject, taskInput, groups: EmployeeOptions.groups, openSprintPlan });
 setupSprintEditor({ byId, api, element, currentProject, refreshBoard, openSprintPlan });
+const openTestAssistant = setupTestAssistant({ byId, api });
 
 toggleTaskComposer.addEventListener("click", () => {
     const open = taskComposer.hidden;
@@ -942,10 +1007,28 @@ taskInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { 
 byId("refreshButton").addEventListener("click", () => refreshProjects().catch(showError));
 byId("taskSearch").addEventListener("input", renderBoard);
 
-byId("archiveTask").addEventListener("click", () => {
-    const task = boardTasks.find((item) => item.id === openTaskId);
-    if (task && !byId("archiveTask").disabled) return changeTaskArchive(task, true);
-});
+for (const [id, run] of [
+    ["editTask", (task) => {
+        confirmedEditorDrafts.set(task.id, { title: task.title, description: task.description || "", assigneeId: task.assigneeId || "",
+            workStatus: task.workStatus || "none", workStatusComment: task.workStatusComment || "", estimatedHours: task.estimatedHours ?? null,
+            requiredGroups: task.requiredGroups || [], requiredTechnologies: task.requiredTechnologies || [], expectedRevision: task.editRevision || 0 });
+        taskActionErrors.delete(task.id);
+        renderTaskDetails();
+        byId("taskDialogTitle").focus();
+    }],
+    ["taskTests", (task) => openTestAssistant(task, "tests")],
+    ["taskDocumentation", (task) => openTestAssistant(task, "documentation")],
+    ["archiveTask", (task) => changeTaskArchive(task, true)]
+]) {
+    const button = byId(id);
+    button.addEventListener("click", () => {
+        const task = boardTasks.find((item) => item.id === openTaskId);
+        if (!task || taskActions.hidden || button.hidden || button.disabled) return;
+        taskActions.open = false;
+        taskActionsTrigger.focus();
+        return run(task);
+    });
+}
 byId("openTaskArchive").addEventListener("click", () => {
     if (!activeProjectId || busy || archiveDialog.open) return;
     const view = { projectId: activeProjectId, tasks: [], message: "Загружаем архив…" };
