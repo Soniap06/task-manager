@@ -202,7 +202,7 @@ function employeeEditor(employee, onSave, opener) {
     const aiGradeOption = node("option", "Не применимо");
     aiGradeOption.value = "Не применимо";
     const groups = choiceList(form, "Группы компетенций", EmployeeOptions.groups.map((group) => ({ value: group.id, label: group.name })), employee?.groups);
-    form.append(node("p", "Группы — основа будущего подбора исполнителя. Технологии помогут уточнить выбор; автоматическое распределение пока не подключено.", "note"));
+    form.append(node("p", "Группы компетенций используются при подборе исполнителя. Технологии и навыки помогают уточнить выбор в карточке задачи.", "note"));
     const stack = choiceList(form, "Технологии и навыки", EmployeeOptions.technologies.flatMap(([section, items]) => items.map((title) => ({ value: title, label: title, section }))), employee?.stack, { searchable: true });
     const capacity = field("capacity", "Доступно часов на текущий период", "input", "0 — доступных часов пока нет.");
     capacity.type = "number";
