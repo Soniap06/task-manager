@@ -211,6 +211,7 @@ async function createApp({ config = loadConfig(), github = new GitHubClient(conf
                 json(response, 200, {
                     installationUrl: !teamEmployeeId && /^\d+$/.test(githubConfig.installationId) ? `https://github.com/settings/installations/${githubConfig.installationId}` : null,
                     canManageProjects: !teamEmployeeId,
+                    authenticated: Boolean(username),
                     ...(teamProjectId ? { teamProjectId } : {}),
                     hasLegacyTasks: !teamProjectId && scopedStore.list({ includeArchived: true }).some((task) => !task.projectId),
                     configured: !configurationError,
