@@ -34,6 +34,9 @@ function browser(handler, draft = null, page = "index", search = "", session = n
     const html = fs.readFileSync(require.resolve(`../${page}.html`), "utf8");
     const nodes = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map((match) => [match[1], new Element()]));
     if (page === "projects") nodes.projectsLayout.hidden = /id="projectsLayout"[^>]*\bhidden\b/.test(html);
+    for (const id of ["loginLink", "logoutLink"]) {
+        nodes[id].hidden = new RegExp(`id="${id}"[^>]*\\bhidden\\b`).test(html);
+    }
     const storage = new Map(draft ? [[draftKey(draft.projectId), JSON.stringify(draft)]] : []);
     const calls = [];
     const intervals = [];
@@ -53,7 +56,7 @@ function browser(handler, draft = null, page = "index", search = "", session = n
         fetch: async (url, options) => {
             calls.push({ url, options });
             let result;
-            if (url === "/api/status") result = { configured: true };
+            if (url === "/api/status") result = { configured: true, authenticated: true };
             else if (url === "/api/projects" && options.method !== "POST") result = { projects: [projectA, projectB] };
             else result = await handler(url, options);
             return { ok: !result?.__status || result.__status < 400, status: result?.__status || 200, json: async () => result };
@@ -83,6 +86,34 @@ test("projects stay hidden until loaded and while a history restore rechecks the
     f.windowEvents.listeners.pageshow({ persisted: true });
     assert.deepEqual(f.navigation, ["reload"]);
     assert.equal(f.body.hidden, true);
+});
+
+test("the signed-in board and projects show logout and retry a failed logout", async () => {
+    for (const page of ["index", "projects"]) {
+        let attempts = 0;
+        const f = browser(async (url, options) => {
+            if (url === "/api/auth/logout") {
+                assert.equal(options.method, "POST");
+                return ++attempts === 1 ? { __status: 503, error: { message: "Повторите выход." } } : { ok: true };
+            }
+            return url.startsWith("/api/tasks?") ? { tasks: [] } : [];
+        }, null, page);
+        const { loginLink, logoutLink, feedback } = f.nodes;
+        assert.equal(loginLink.hidden, true, page);
+        assert.equal(logoutLink.hidden, true, page);
+        await tick();
+        assert.equal(loginLink.hidden, true, page);
+        assert.equal(logoutLink.hidden, false, page);
+        await logoutLink.onclick();
+        assert.equal(feedback.textContent, "Повторите выход.", page);
+        assert.equal(logoutLink.disabled, false, page);
+        assert.deepEqual(f.navigation, [], page);
+        await logoutLink.onclick();
+        assert.ok(f.storage.get("task-manager.logout.v1"), page);
+        assert.equal(f.body.hidden, true, page);
+        assert.deepEqual(f.navigation, ["/login"], page);
+        assert.equal(attempts, 2, page);
+    }
 });
 
 test("logout from another tab conceals the board and projects even while requests are in flight", async () => {

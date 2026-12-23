@@ -146,6 +146,8 @@ test("HTTP: optional auth protects all project APIs, rejects forged cookies and 
     assert.match(cookie, /HttpOnly; SameSite=Strict/);
     const headers = { Cookie: cookie.split(";")[0] };
     assert.equal((await fetch(f.origin + "/api/projects", { headers })).status, 200);
+    const status = await (await fetch(f.origin + "/api/status", { headers })).json();
+    assert.equal(status.authenticated, true);
     const profile = await (await fetch(f.origin + "/api/profile", { headers })).json();
     assert.equal(profile.name, "Пескова София");
     const logout = await request("/api/auth/logout", {});

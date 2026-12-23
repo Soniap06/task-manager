@@ -27,7 +27,7 @@ body{background:var(--bg-main);font-family:'Be Vietnam Pro',system-ui,sans-serif
 .workspace-project { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 24px; }
 .workspace-project select { padding: 10px; max-width: 100%; }
 [hidden] { display: none !important; }
-.nav-menu .workspace-logout { border: 0; background: transparent; padding: 10px 12px; border-radius: 7px; color: #4f4446; font-size: 12px; text-align: left; cursor: pointer; }
+.nav-menu .workspace-logout { border: 0; background: transparent; padding: 10px 12px; border-radius: 7px; color: #4f4446; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .nav-menu .workspace-logout:hover { background: #faf2f1; color: #280e17; }
 
 .profile { max-width: 720px; padding: 22px; }

@@ -477,13 +477,6 @@ async function login() {
 }
 
 document.getElementById("menuToggle").onclick = () => document.getElementById("navMenu").classList.toggle("open");
-document.getElementById("logoutLink").onclick = async () => {
-    try {
-        await api("/api/auth/logout", { method: "POST", body: "{}" });
-        WorkspaceSession.signedOut();
-    }
-    catch (error) { content.append(node("p", error.message)); }
-};
 (async () => {
     pageTitle.textContent = { team: "Сотрудники", events: "События GitHub", profile: "Профиль", login: "Авторизация" }[page] || "Task Manager";
     const status = await api("/api/auth/status");
@@ -495,8 +488,7 @@ document.getElementById("logoutLink").onclick = async () => {
     document.getElementById("projectsLink").hidden = Boolean(status.teamProjectId || loginRequired);
     document.getElementById("menuToggle").hidden = Boolean(loginRequired);
     document.querySelector(".top-user").textContent = status.username || "Локальная команда";
-    document.getElementById("logoutLink").hidden = !status.authenticated;
-    document.getElementById("loginLink").hidden = status.authenticated;
+    WorkspaceSession.updateAuthMenu(status, api, (error) => content.append(node("p", error.message)));
     if (page === "login") await login();
     else {
         await selectProject(status.teamProjectId);
