@@ -1,5 +1,6 @@
 const byId = (id) => document.getElementById(id);
 const projectSelect = byId("projectSelect");
+const projectsLayout = byId("projectsLayout");
 const connectionStatus = byId("connectionStatus");
 const feedback = byId("feedback");
 let configured = false;
@@ -22,9 +23,12 @@ async function api(url, options = {}) {
     try {
         response = await fetch(url, { ...options, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(240_000) });
     } catch { throw new Error("Нет ответа сервера. Обновите страницу перед повтором: операция могла завершиться."); }
+    if (response.status === 401) {
+        WorkspaceSession.redirectToLogin();
+        throw new Error("Требуется вход.");
+    }
     let data;
     try { data = await response.json(); } catch { throw new Error("Сервер вернул непонятный ответ. Обновите страницу."); }
-    if (response.status === 401) location.assign("/login");
     if (!response.ok) throw new Error(data.error?.message || `Ошибка HTTP ${response.status}`);
     return data;
 }
@@ -52,12 +56,16 @@ async function selectProject(id) {
 
 async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
+    const canManageProjects = status.canManageProjects !== false;
+    byId("projectSettings").hidden = !canManageProjects;
+    byId("connectPanel").hidden = !canManageProjects;
+    if (!canManageProjects) byId("projectIntro").textContent = "Выберите проект общей доски.";
     configured = status.configured;
     projects = data.projects;
     connectionStatus.textContent = configured ? "" : status.error.message;
     if (status.installationUrl) {
         byId("installationLink").href = status.installationUrl;
-        byId("installationLink").hidden = false;
+        byId("installationLink").hidden = !canManageProjects;
     }
     projectSelect.replaceChildren();
     projectSelect.appendChild(element("option", "", "Выберите или подключите проект"));
@@ -162,4 +170,6 @@ async function changeProject(patch) {
 }
 byId("saveBaseButton").addEventListener("click", () => changeProject({ baseBranch: byId("projectBaseInput").value }).catch(showError));
 byId("archiveProjectButton").addEventListener("click", () => changeProject({ archived: !currentProject()?.archived }).catch(showError));
-refreshProjects().catch(showError);
+refreshProjects().then(() => {
+    projectsLayout.hidden = false;
+}).catch(showError);

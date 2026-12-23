@@ -15,7 +15,7 @@
             <summary class="menu-toggle" aria-label="Открыть меню">☰</summary>
             <nav class="nav-menu" aria-label="Основная навигация">
                 <a href="index.html" aria-current="page">Канбан-доска</a>
-                <a href="projects.html" >Проекты</a>
+                <a href="projects.html" id="projectsLink" hidden>Проекты</a>
                 <a href="/team">Сотрудники</a>
                 <a href="/events">События GitHub</a>
                 <a href="/profile">Профиль</a>
@@ -100,10 +100,18 @@
 
 <dialog id="taskDialog" aria-labelledby="taskDialogTitle">
     <div class="task-dialog-header">
-        <h2 id="taskDialogTitle"></h2>
+        <h2 id="taskDialogTitle" tabindex="-1"></h2>
         <div class="task-header-actions">
-            <button id="archiveTask" type="button">В архив</button>
-            <button id="closeTaskDialog" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
+            <details id="taskActions" class="task-card-menu">
+                <summary id="taskActionsTrigger" class="task-header-control">Действия</summary>
+                <div class="task-action-list">
+                    <button id="editTask" type="button">Редактировать карточку</button>
+                    <button id="taskTests" type="button">Проверка функции</button>
+                    <button id="taskDocumentation" type="button">Обновить документацию</button>
+                    <button id="archiveTask" type="button">В архив</button>
+                </div>
+            </details>
+            <button id="closeTaskDialog" class="task-header-control" type="button" aria-label="Закрыть задачу" autofocus>Закрыть ×</button>
         </div>
     </div>
     <div id="taskDialogContent"></div>
@@ -161,6 +169,7 @@
                 <fieldset class="sprint-card-group">
                     <legend>Карточки спринта</legend>
                     <div id="sprintCards"></div>
+                    <button id="sprintToBacklog" class="btn light" type="button" hidden>Отправить все карточки в Backlog</button>
                 </fieldset>
                 <fieldset class="sprint-card-group">
                     <legend>Часы и загрузка спринта</legend>
@@ -179,6 +188,10 @@
                             <select id="sprintAssignmentEmployee"></select>
                         </label>
                         <button id="applySprintAssignment" class="btn primary" type="button">Подтвердить назначение</button>
+                    </div>
+                    <div id="sprintAssignmentRejections" hidden>
+                        <p class="sprint-hours-hint">Кто не подходит</p>
+                        <ul id="sprintAssignmentRejectionList"></ul>
                     </div>
                 </fieldset>
                 <button id="planSprintCards" class="btn light" type="button" hidden>Подобрать для нескольких карточек</button>
@@ -202,12 +215,57 @@
     <button id="retrySprintPlan" class="btn light" type="button" hidden>Пересчитать план</button>
     <button id="confirmSprintPlan" class="btn primary" type="button" disabled>Подтвердить план</button>
 </dialog>
+<dialog id="testAssistantDialog" aria-labelledby="testAssistantTitle">
+    <div class="task-dialog-header">
+        <h2 id="testAssistantTitle">Выберите файлы</h2>
+        <button id="closeTestAssistant" class="btn light" type="button">Закрыть</button>
+    </div>
+    <form id="testAssistantForm">
+        <fieldset id="testAssistantTestFiles" class="sprint-card-group">
+            <legend>Учебная функция среднего</legend>
+            <div class="sprint-card"><label><input id="testAssistantSource" type="checkbox" value="examples/ai-test-demo/average.cjs"> Исходник average.cjs</label></div>
+            <div class="sprint-card"><label><input id="testAssistantCases" type="checkbox" value="examples/ai-test-demo/average.cases.json"> Сценарии average.cases.json</label></div>
+        </fieldset>
+        <fieldset id="testAssistantDocumentationFiles" class="assistant-fields" hidden>
+            <legend class="visually-hidden">Выбор файлов</legend>
+            <label for="documentationSource">Какой код описать</label>
+            <input id="documentationSource" list="documentationSourceList" placeholder="src/export.js" maxlength="240" spellcheck="false" aria-describedby="documentationSourceHelp">
+            <datalist id="documentationSourceList"></datalist>
+            <p id="documentationSourceHelp">Выберите файл с кодом из ветки карточки.</p>
+            <label for="documentationTarget">Куда записать описание</label>
+            <input id="documentationTarget" list="documentationTargetList" placeholder="docs/export.md" maxlength="240" spellcheck="false" aria-describedby="documentationTargetHelp">
+            <datalist id="documentationTargetList"></datalist>
+            <p id="documentationTargetHelp">Выберите существующий файл Markdown или введите путь к новому.</p>
+        </fieldset>
+        <button id="generateTests" class="btn primary" type="submit">Сгенерировать тесты</button>
+    </form>
+    <p id="testAssistantStatus" role="status" aria-live="polite"></p>
+    <div id="testAssistantPreview" hidden>
+        <section class="assistant-result" aria-labelledby="testAssistantCheck">
+            <h3 id="testAssistantCheck" tabindex="-1">Результат проверки</h3>
+            <p id="testAssistantOutput"></p>
+        </section>
+        <section class="assistant-changes" aria-labelledby="testAssistantChanges">
+            <h3 id="testAssistantChanges">Предлагаемые изменения</h3>
+            <p class="assistant-destination" id="testAssistantDestination"></p>
+            <p class="assistant-branch" id="testAssistantBranch"></p>
+            <pre id="testAssistantDiff" class="assistant-diff"></pre>
+        </section>
+        <div class="assistant-actions">
+            <button id="discardTests" class="btn light" type="button">Отклонить</button>
+            <button id="applyTests" class="btn primary" type="button">Записать в ветку</button>
+        </div>
+    </div>
+    <a id="testAssistantCommit" target="_blank" rel="noopener noreferrer" hidden>Открыть коммит</a>
+</dialog>
+<script src="/js/workspace-session.js"></script>
 <script src="/js/employee-options.js"></script>
 <script src="/js/task-work-status.js"></script>
 <script src="/js/decomposition-draft.js"></script>
 <script src="/js/task-decomposition.js"></script>
 <script src="/js/sprint-editor.js"></script>
 <script src="/js/sprint-plan.js"></script>
+<script src="/js/test-assistant.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
