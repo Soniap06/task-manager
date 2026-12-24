@@ -170,6 +170,7 @@ async function refreshBoard({ background = false } = {}) {
 
 async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
+    WorkspaceSession.updateAuthMenu(status, api, showError);
     configured = status.configured;
     projects = data.projects;
     teamProjectId = status.teamProjectId;

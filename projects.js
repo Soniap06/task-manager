@@ -56,6 +56,7 @@ async function selectProject(id) {
 
 async function refreshProjects(preferredId) {
     const [status, data] = await Promise.all([api("/api/status"), api("/api/projects")]);
+    WorkspaceSession.updateAuthMenu(status, api, showError);
     const canManageProjects = status.canManageProjects !== false;
     byId("projectSettings").hidden = !canManageProjects;
     byId("connectPanel").hidden = !canManageProjects;

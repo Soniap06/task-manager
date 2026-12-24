@@ -21,6 +21,24 @@
         else redirectToLogin();
     }
 
+    function updateAuthMenu({ authenticated }, api, showError) {
+        const login = document.getElementById("loginLink");
+        const logout = document.getElementById("logoutLink");
+        login.hidden = Boolean(authenticated);
+        logout.hidden = !authenticated;
+        logout.onclick = async () => {
+            if (logout.hidden || logout.disabled) return;
+            logout.disabled = true;
+            try {
+                await api("/api/auth/logout", { method: "POST", body: "{}" });
+                signedOut();
+            } catch (error) {
+                logout.disabled = false;
+                showError(error);
+            }
+        };
+    }
+
     if (!loginPage) {
         window.addEventListener("pagehide", concealWorkspace);
         window.addEventListener("pageshow", (event) => {
@@ -30,5 +48,5 @@
             if (event.key === logoutKey && event.newValue) redirectToLogin();
         });
     }
-    globalThis.WorkspaceSession = { redirectToLogin, signedOut };
+    globalThis.WorkspaceSession = { redirectToLogin, updateAuthMenu };
 })();
